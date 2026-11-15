@@ -1,9 +1,9 @@
-// BART on Track
+// BARTwatch
 // Dan Tsui (original), port by Buck Bailey and Gemini
 
 var BART_API_KEY = 'MW9S-E7SL-26DU-VV8V';
 var BASE_URL = 'https://api.bart.gov/api';
-var FAV_STORAGE_KEY = 'bart_on_track_favorites_v1';
+var FAV_STORAGE_KEY = 'bartwatch_favorites_v1';
 
 var currentStation = null;
 var lastCoords = null;
@@ -506,7 +506,7 @@ function buildConfigHtml() {
   var html = [
     '<!DOCTYPE html><html><head><meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
-    '<title>BART on Track Settings</title>',
+    '<title>BARTwatch Settings</title>',
     '<style>',
     'body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#121417;color:#f1f3f5;margin:0;padding:16px;}',
     'h1{font-size:20px;margin:0 0 4px;color:#38bdf8;}',
@@ -526,7 +526,7 @@ function buildConfigHtml() {
     '.controls button.del{background:#7f1d1d;color:#fecaca;}',
     '.empty{text-align:center;color:#64748b;font-size:13px;padding:12px 0;}',
     '</style></head><body>',
-    '<h1>BART on Track</h1>',
+    '<h1>BARTwatch</h1>',
     '<p class="sub">Prioritize trains serving your commute routes. Routes are matched in the exact order listed below.</p>',
     '<div class="card">',
     '<label>Origin Station</label><select id="orig"></select>',

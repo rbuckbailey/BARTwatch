@@ -1,4 +1,4 @@
-// BART on Track
+// BARTwatch
 // Dan Tsui (original), port by Buck Bailey and Gemini
 
 #include <pebble.h>

@@ -1,12 +1,12 @@
 {
-  "name": "bart-on-track",
+  "name": "bartwatch",
   "author": "By Buck Bailey and Gemini, on the shoulders of Dan Tsui's Bart On Time",
   "version": "2.2.0",
   "keywords": ["pebble-app"],
   "private": true,
   "dependencies": {},
   "pebble": {
-    "displayName": "BART on Track",
+    "displayName": "BARTwatch",
     "uuid": "2c4a3423-2e3e-460a-8f6d-bcdb4b4621b3",
     "sdkVersion": "3",
     "enableMultiJS": true,

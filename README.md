@@ -1,6 +1,7 @@
-# bart-on-track
+# BARTwatch
 
-A Pebble watchapp/watchface written in C using the Pebble SDK.
+BARTwatch is a Pebble watchapp that shows live BART train arrivals and lets you
+prioritize your favorite commute routes. It is written in C using the Pebble SDK.
 
 ## Building & running
 
