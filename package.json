@@ -1,0 +1,42 @@
+{
+  "name": "bart-on-track",
+  "author": "By Buck Bailey and Gemini, on the shoulders of Dan Tsui's Bart On Time",
+  "version": "2.2.0",
+  "keywords": ["pebble-app"],
+  "private": true,
+  "dependencies": {},
+  "pebble": {
+    "displayName": "BART on Track",
+    "uuid": "2c4a3423-2e3e-460a-8f6d-bcdb4b4621b3",
+    "sdkVersion": "3",
+    "enableMultiJS": true,
+    "targetPlatforms": [
+      "gabbro",
+      "chalk",
+      "basalt",
+      "emery"
+    ],
+    "watchapp": {
+      "watchface": false
+    },
+    "capabilities": [
+      "location",
+      "configurable"
+    ],
+    "messageKeys": [
+      "CMD",
+      "STATION_ABBR",
+      "STATION_NAME",
+      "DIR_INDEX",
+      "ITEM_INDEX",
+      "ITEM_COUNT",
+      "ITEM_TITLE",
+      "ITEM_SUBTITLE",
+      "ITEM_ARRIVAL",
+      "LINE_COLOR"
+    ],
+    "resources": {
+      "media": []
+    }
+  }
+}

@@ -1,0 +1,15 @@
+# Build output
+/build/
+/*.pbw
+/.lock-waf_*
+
+# Local editor and OS files
+.DS_Store
+.vscode/
+.idea/
+*.swp
+
+# Local environment settings
+.env
+.env.*
+!.env.example
