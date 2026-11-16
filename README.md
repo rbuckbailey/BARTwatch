@@ -10,8 +10,10 @@ shows its arrival times at favorite destinations, or at upcoming route stops
 when the route is not a favorite. Select on a highlighted favorite station
 opens a station-only view with the full station name and each upcoming train's
 departure countdown and estimated arrival time on the same row. The ride limit
-controls how many estimates to keep within one destination's feed entry; it
-does not merge destinations or request additional estimates from BART.
+controls how many upcoming departures to keep for each destination. Live ETDs
+are matched to the station's daily schedule, which fills in later scheduled
+trains beyond the limited realtime estimates. The station schedule is cached
+for up to six hours; live estimates are refreshed each minute.
 Stations used in favorite routes appear first in the station picker. Departure
 lists are ordered by their earliest departure time.
 The station overview initially focuses the first favorite route, or the first
@@ -39,7 +41,15 @@ Thresholds are configurable per departure station (5, 10, 15, 20, 30, 45, or
 60 minutes; off by default).
 The maximum rides per line can be set from 1 to 6 (default 6); this limits both
 the full-screen train queue and Favorite Routes summary rows. Lists remain
-scrollable, and BART may return fewer estimates than the selected limit.
+scrollable. Scheduled trains are shown when live ETDs are not available for
+them. Active BART announcements can be disabled in configuration; when shown,
+the overview shows a short summary and Select opens a bezel-fitted, scrollable
+full-screen view. Its font size is configurable (14, 18, or 24; 18 by default).
+The view has a yellow-and-black striped border whose width follows the digital
+clock font setting. Configuration also sets the startup selection to Station,
+Announcements, Favorites, Northbound, or Southbound (Announcements by default;
+if none are active, it falls back to Favorites when configured, otherwise
+Northbound).
 Color-blind mode is optional and disabled by default; when enabled, the train
 line name appears in the border opposite the digital clock.
 Supported Pebble watches have buttons but no touchscreen or speaker, so list

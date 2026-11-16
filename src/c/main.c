@@ -19,6 +19,15 @@
 #define COUNTDOWN_SIZE_SMALL 0
 #define COUNTDOWN_SIZE_MEDIUM 1
 #define COUNTDOWN_SIZE_LARGE 2
+#define DEFAULT_SECTION_STATION 0
+#define DEFAULT_SECTION_ANNOUNCEMENTS 1
+#define DEFAULT_SECTION_FAVORITES 2
+#define DEFAULT_SECTION_NORTHBOUND 3
+#define DEFAULT_SECTION_SOUTHBOUND 4
+#define ANNOUNCEMENT_FONT_SMALL 0
+#define ANNOUNCEMENT_FONT_MEDIUM 1
+#define ANNOUNCEMENT_FONT_LARGE 2
+#define ANNOUNCEMENT_TEXT_SIZE 864
 #define ARRIVAL_TIME_INVALID 0xffff
 #define PERSIST_KEY_CLOCK_POSITION 1
 #define PERSIST_KEY_CLOCK_STYLE 2
@@ -74,6 +83,12 @@ static MenuLayer *s_main_menu;
 static Window *s_station_window;
 static MenuLayer *s_station_menu;
 
+static Window *s_announcement_window;
+static Layer *s_announcement_border_layer;
+static ScrollLayer *s_announcement_scroll_layer;
+static TextLayer *s_announcement_title_layer;
+static TextLayer *s_announcement_text_layer;
+
 static Window *s_detail_window;
 static Layer *s_detail_layer;
 static AppTimer *s_detail_timer;
@@ -117,11 +132,13 @@ static bool s_clock_analog_enabled = false;
 static bool s_color_blind_mode = false;
 static uint8_t s_label_size = LABEL_SIZE_MEDIUM;
 static uint8_t s_countdown_size = COUNTDOWN_SIZE_LARGE;
+static uint8_t s_announcement_font_size = ANNOUNCEMENT_FONT_MEDIUM;
 
 static void detail_update_countdown(time_t now);
 static void detail_check_station_alert(void);
 static void detail_selection_timeout(void *context);
 static void detail_hide_selection_bar(void);
+static int detail_clock_band_depth(GRect bounds);
 
 static char s_current_station_name[40] = "Locating (GPS)...";
 static char s_current_station_sub[28] = "Select for Station List";
@@ -134,6 +151,15 @@ static int s_north_count = 0;
 
 static TrainItem s_south_trains[MAX_TRAINS];
 static int s_south_count = 0;
+static int s_announcement_count = 0;
+static bool s_announcements_enabled = true;
+static int s_default_section = DEFAULT_SECTION_ANNOUNCEMENTS;
+static bool s_default_selection_pending = true;
+static bool s_favorites_state_received;
+static bool s_announcements_state_received;
+static char s_announcement_type[16];
+static char s_announcement_summary[64];
+static char s_announcement_text[ANNOUNCEMENT_TEXT_SIZE];
 
 static StationItem s_stations[MAX_STATIONS];
 static int s_station_count = 0;
@@ -307,19 +333,58 @@ static int count_arrival_lines(const char *arrival) {
   return lines;
 }
 
+static bool main_has_announcement(void) {
+  return s_announcements_enabled && s_announcement_count > 0 &&
+    s_announcement_text[0] != '\0';
+}
+
+static int main_train_section_offset(void) {
+  return main_has_announcement() ? 1 : 0;
+}
+
 static uint16_t main_get_num_sections(MenuLayer *menu_layer, void *data) {
-  return s_pinned_count > 0 ? 4 : 3;
+  return (s_pinned_count > 0 ? 4 : 3) + main_train_section_offset();
+}
+
+static uint16_t main_default_section_index(void) {
+  int offset = main_train_section_offset();
+  int northbound = offset + (s_pinned_count > 0 ? 2 : 1);
+  switch (s_default_section) {
+    case DEFAULT_SECTION_STATION:
+      return 0;
+    case DEFAULT_SECTION_ANNOUNCEMENTS:
+      if (main_has_announcement()) return 1;
+      return s_pinned_count > 0 ? offset + 1 : northbound;
+    case DEFAULT_SECTION_FAVORITES:
+      return s_pinned_count > 0 ? offset + 1 : northbound;
+    case DEFAULT_SECTION_SOUTHBOUND:
+      return offset + (s_pinned_count > 0 ? 3 : 2);
+    case DEFAULT_SECTION_NORTHBOUND:
+    default:
+      return northbound;
+  }
+}
+
+static void main_apply_default_selection(void) {
+  if (!s_main_menu || !s_default_selection_pending ||
+      !s_favorites_state_received || !s_announcements_state_received) return;
+  menu_layer_set_selected_index(
+    s_main_menu, MenuIndex(main_default_section_index(), 0),
+    MenuRowAlignCenter, false);
+  s_default_selection_pending = false;
 }
 
 static uint16_t main_get_num_rows(MenuLayer *menu_layer, uint16_t section_index, void *data) {
   if (section_index == 0) return 1;
+  if (main_has_announcement() && section_index == 1) return 1;
+  int train_section = section_index - main_train_section_offset();
   if (s_pinned_count > 0) {
-    if (section_index == 1) return s_pinned_count;
-    if (section_index == 2) return s_north_count > 0 ? s_north_count : 1;
-    if (section_index == 3) return s_south_count > 0 ? s_south_count : 1;
+    if (train_section == 1) return s_pinned_count;
+    if (train_section == 2) return s_north_count > 0 ? s_north_count : 1;
+    if (train_section == 3) return s_south_count > 0 ? s_south_count : 1;
   } else {
-    if (section_index == 1) return s_north_count > 0 ? s_north_count : 1;
-    if (section_index == 2) return s_south_count > 0 ? s_south_count : 1;
+    if (train_section == 1) return s_north_count > 0 ? s_north_count : 1;
+    if (train_section == 2) return s_south_count > 0 ? s_south_count : 1;
   }
   return 0;
 }
@@ -329,7 +394,9 @@ static int16_t main_get_header_height(MenuLayer *menu_layer, uint16_t section_in
 }
 
 static int16_t main_get_cell_height(MenuLayer *menu_layer, MenuIndex *cell_index, void *data) {
-  if (s_pinned_count > 0 && cell_index->section == 1) {
+  if (main_has_announcement() && cell_index->section == 1) return 48;
+  int train_section = cell_index->section - main_train_section_offset();
+  if (s_pinned_count > 0 && train_section == 1) {
     TrainItem *item = &s_pinned_trains[cell_index->row];
     int arr_lines = count_arrival_lines(item->arrival);
     if (arr_lines > 0) {
@@ -344,13 +411,21 @@ static void main_draw_header(GContext *ctx, const Layer *cell_layer, uint16_t se
   const char *title = "";
   if (section_index == 0) {
     title = "Station (Select to Pick)";
-  } else if (s_pinned_count > 0) {
-    if (section_index == 1) title = "Favorite Routes";
-    else if (section_index == 2) title = "Northbound";
-    else if (section_index == 3) title = "Southbound";
+  } else if (main_has_announcement() && section_index == 1) {
+    static char announcement_header[32];
+    snprintf(announcement_header, sizeof(announcement_header),
+             "BART Alerts (%d)", s_announcement_count);
+    title = announcement_header;
   } else {
-    if (section_index == 1) title = "Northbound";
-    else if (section_index == 2) title = "Southbound";
+    section_index -= main_train_section_offset();
+    if (s_pinned_count > 0) {
+      if (section_index == 1) title = "Favorite Routes";
+      else if (section_index == 2) title = "Northbound";
+      else if (section_index == 3) title = "Southbound";
+    } else {
+      if (section_index == 1) title = "Northbound";
+      else if (section_index == 2) title = "Southbound";
+    }
   }
   menu_cell_basic_header_draw(ctx, cell_layer, title);
 }
@@ -440,17 +515,23 @@ static void main_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
     menu_cell_basic_draw(ctx, cell_layer, s_current_station_name, s_current_station_sub, NULL);
     return;
   }
+  if (main_has_announcement() && cell_index->section == 1) {
+    menu_cell_basic_draw(ctx, cell_layer, s_announcement_type,
+                         s_announcement_summary, NULL);
+    return;
+  }
 
   TrainItem *list = NULL;
   int count = 0;
+  int train_section = cell_index->section - main_train_section_offset();
 
   if (s_pinned_count > 0) {
-    if (cell_index->section == 1) { list = s_pinned_trains; count = s_pinned_count; }
-    else if (cell_index->section == 2) { list = s_north_trains; count = s_north_count; }
-    else if (cell_index->section == 3) { list = s_south_trains; count = s_south_count; }
+    if (train_section == 1) { list = s_pinned_trains; count = s_pinned_count; }
+    else if (train_section == 2) { list = s_north_trains; count = s_north_count; }
+    else if (train_section == 3) { list = s_south_trains; count = s_south_count; }
   } else {
-    if (cell_index->section == 1) { list = s_north_trains; count = s_north_count; }
-    else if (cell_index->section == 2) { list = s_south_trains; count = s_south_count; }
+    if (train_section == 1) { list = s_north_trains; count = s_north_count; }
+    else if (train_section == 2) { list = s_south_trains; count = s_south_count; }
   }
 
   if (!list || count == 0) {
@@ -547,16 +628,21 @@ static void main_select_click(MenuLayer *menu_layer, MenuIndex *cell_index, void
     window_stack_push(s_station_window, true);
     return;
   }
+  if (main_has_announcement() && cell_index->section == 1) {
+    window_stack_push(s_announcement_window, true);
+    return;
+  }
 
   TrainItem *list = NULL;
   int count = 0;
+  int train_section = cell_index->section - main_train_section_offset();
   if (s_pinned_count > 0) {
-    if (cell_index->section == 1) { list = s_pinned_trains; count = s_pinned_count; }
-    else if (cell_index->section == 2) { list = s_north_trains; count = s_north_count; }
-    else if (cell_index->section == 3) { list = s_south_trains; count = s_south_count; }
+    if (train_section == 1) { list = s_pinned_trains; count = s_pinned_count; }
+    else if (train_section == 2) { list = s_north_trains; count = s_north_count; }
+    else if (train_section == 3) { list = s_south_trains; count = s_south_count; }
   } else {
-    if (cell_index->section == 1) { list = s_north_trains; count = s_north_count; }
-    else if (cell_index->section == 2) { list = s_south_trains; count = s_south_count; }
+    if (train_section == 1) { list = s_north_trains; count = s_north_count; }
+    else if (train_section == 2) { list = s_south_trains; count = s_south_count; }
   }
 
   if (!list || cell_index->row >= count) return;
@@ -564,12 +650,12 @@ static void main_select_click(MenuLayer *menu_layer, MenuIndex *cell_index, void
   if (strcmp(item->title, "No Trains") == 0 || strcmp(item->title, "Unavailable") == 0) return;
 
   s_detail_item = *item;
-  if (s_pinned_count > 0 && cell_index->section == 1) {
+  if (s_pinned_count > 0 && train_section == 1) {
     s_detail_direction = 2;
   } else if (s_pinned_count > 0) {
-    s_detail_direction = cell_index->section == 2 ? 0 : 1;
+    s_detail_direction = train_section == 2 ? 0 : 1;
   } else {
-    s_detail_direction = cell_index->section == 1 ? 0 : 1;
+    s_detail_direction = train_section == 1 ? 0 : 1;
   }
   s_detail_item_index = cell_index->row;
   s_detail_highlighted_train = 0;
@@ -595,6 +681,172 @@ static void main_select_click(MenuLayer *menu_layer, MenuIndex *cell_index, void
 static void main_select_long_click(MenuLayer *menu_layer, MenuIndex *cell_index, void *data) {
   vibes_short_pulse();
   send_cmd(12, NULL);
+}
+
+static GFont announcement_font(void) {
+  if (s_announcement_font_size == ANNOUNCEMENT_FONT_SMALL) {
+    return fonts_get_system_font(FONT_KEY_GOTHIC_14);
+  }
+  if (s_announcement_font_size == ANNOUNCEMENT_FONT_LARGE) {
+    return fonts_get_system_font(FONT_KEY_GOTHIC_24);
+  }
+  return fonts_get_system_font(FONT_KEY_GOTHIC_18);
+}
+
+static GRect announcement_content_bounds(GRect bounds) {
+  int band_depth = detail_clock_band_depth(bounds);
+#if defined(PBL_ROUND)
+  int diameter = bounds.size.w < bounds.size.h
+    ? bounds.size.w : bounds.size.h;
+  int inner_diameter = diameter - (2 * (band_depth + 2));
+  int safe_side = inner_diameter * 7 / 10;
+  if (safe_side < 1) safe_side = 1;
+  return GRect((bounds.size.w - safe_side) / 2,
+               (bounds.size.h - safe_side) / 2,
+               safe_side, safe_side);
+#else
+  int inset = band_depth + 4;
+  int width = bounds.size.w - (2 * inset);
+  int height = bounds.size.h - (2 * inset);
+  if (width < 1) width = 1;
+  if (height < 1) height = 1;
+  return GRect(inset, inset, width, height);
+#endif
+}
+
+static void announcement_border_update(Layer *layer, GContext *ctx) {
+  GRect bounds = layer_get_bounds(layer);
+  int diameter = bounds.size.w < bounds.size.h
+    ? bounds.size.w : bounds.size.h;
+  int band_depth = detail_clock_band_depth(bounds);
+  if (band_depth > diameter / 2) band_depth = diameter / 2;
+
+  graphics_context_set_fill_color(ctx, GColorYellow);
+#if defined(PBL_ROUND)
+  graphics_fill_circle(ctx, GPoint(bounds.size.w / 2, bounds.size.h / 2),
+                       diameter / 2);
+#else
+  graphics_fill_rect(ctx, bounds, 0, GCornerNone);
+#endif
+  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_context_set_stroke_width(ctx, 2);
+  for (int x = -bounds.size.h; x < bounds.size.w; x += 8) {
+    graphics_draw_line(ctx, GPoint(x, 0),
+                       GPoint(x + bounds.size.h, bounds.size.h));
+  }
+
+  graphics_context_set_fill_color(ctx, GColorWhite);
+#if defined(PBL_ROUND)
+  int inner_radius = diameter / 2 - band_depth;
+  if (inner_radius > 0) {
+    graphics_fill_circle(ctx, GPoint(bounds.size.w / 2, bounds.size.h / 2),
+                         inner_radius);
+  }
+#else
+  GRect inner = GRect(band_depth, band_depth,
+                      bounds.size.w - (2 * band_depth),
+                      bounds.size.h - (2 * band_depth));
+  if (inner.size.w > 0 && inner.size.h > 0) {
+    graphics_fill_rect(ctx, inner, 0, GCornerNone);
+  }
+#endif
+}
+
+static void announcement_view_update(void) {
+  if (!s_announcement_title_layer || !s_announcement_text_layer ||
+      !s_announcement_scroll_layer) return;
+
+  text_layer_set_text(s_announcement_title_layer, "Announcements");
+  text_layer_set_text(s_announcement_text_layer, s_announcement_text);
+  GRect bounds = layer_get_bounds(
+    window_get_root_layer(s_announcement_window));
+  GRect content = announcement_content_bounds(bounds);
+  layer_set_frame(text_layer_get_layer(s_announcement_title_layer),
+                  GRect(content.origin.x, content.origin.y, content.size.w, 20));
+  int16_t scroll_height = content.size.h - 22;
+  if (scroll_height < 1) scroll_height = 1;
+  layer_set_frame(scroll_layer_get_layer(s_announcement_scroll_layer),
+                  GRect(content.origin.x, content.origin.y + 22,
+                        content.size.w, scroll_height));
+  layer_set_frame(text_layer_get_layer(s_announcement_text_layer),
+                  GRect(4, 0, content.size.w - 8, scroll_height));
+  if (s_announcement_border_layer) {
+    layer_mark_dirty(s_announcement_border_layer);
+  }
+
+  GFont font = announcement_font();
+  text_layer_set_font(s_announcement_text_layer, font);
+
+  GRect viewport = layer_get_bounds(
+    scroll_layer_get_layer(s_announcement_scroll_layer));
+  int16_t text_width = viewport.size.w - 8;
+  if (text_width < 1) text_width = 1;
+  GSize text_size = graphics_text_layout_get_content_size(
+    s_announcement_text, font, GRect(0, 0, text_width, 10000),
+    GTextOverflowModeWordWrap, GTextAlignmentLeft);
+  if (text_size.h < viewport.size.h) text_size.h = viewport.size.h;
+  text_layer_set_size(s_announcement_text_layer,
+                      GSize(text_width, text_size.h));
+  scroll_layer_set_content_size(s_announcement_scroll_layer,
+                                GSize(viewport.size.w, text_size.h));
+  scroll_layer_set_content_offset(s_announcement_scroll_layer, GPoint(0, 0),
+                                  false);
+}
+
+static void announcement_window_load(Window *window) {
+  Layer *window_layer = window_get_root_layer(window);
+  GRect bounds = layer_get_bounds(window_layer);
+  s_announcement_border_layer = layer_create(bounds);
+  layer_set_update_proc(s_announcement_border_layer,
+                        announcement_border_update);
+  layer_add_child(window_layer, s_announcement_border_layer);
+
+  GRect content = announcement_content_bounds(bounds);
+  s_announcement_title_layer = text_layer_create(
+    GRect(content.origin.x, content.origin.y, content.size.w, 20));
+  text_layer_set_font(s_announcement_title_layer,
+                      fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD));
+  text_layer_set_text_alignment(s_announcement_title_layer,
+                                GTextAlignmentCenter);
+  layer_add_child(window_layer,
+                  text_layer_get_layer(s_announcement_title_layer));
+
+  int16_t scroll_height = content.size.h - 22;
+  if (scroll_height < 1) scroll_height = 1;
+  GRect scroll_bounds = GRect(content.origin.x, content.origin.y + 22,
+                              content.size.w, scroll_height);
+  s_announcement_scroll_layer = scroll_layer_create(scroll_bounds);
+  s_announcement_text_layer = text_layer_create(
+    GRect(4, 0, scroll_bounds.size.w - 8, scroll_bounds.size.h));
+  text_layer_set_font(s_announcement_text_layer, announcement_font());
+  text_layer_set_overflow_mode(s_announcement_text_layer,
+                               GTextOverflowModeWordWrap);
+  scroll_layer_add_child(s_announcement_scroll_layer,
+                         text_layer_get_layer(s_announcement_text_layer));
+  scroll_layer_set_click_config_onto_window(s_announcement_scroll_layer,
+                                            window);
+  layer_add_child(window_layer,
+                  scroll_layer_get_layer(s_announcement_scroll_layer));
+  announcement_view_update();
+}
+
+static void announcement_window_unload(Window *window) {
+  if (s_announcement_text_layer) {
+    text_layer_destroy(s_announcement_text_layer);
+    s_announcement_text_layer = NULL;
+  }
+  if (s_announcement_scroll_layer) {
+    scroll_layer_destroy(s_announcement_scroll_layer);
+    s_announcement_scroll_layer = NULL;
+  }
+  if (s_announcement_title_layer) {
+    text_layer_destroy(s_announcement_title_layer);
+    s_announcement_title_layer = NULL;
+  }
+  if (s_announcement_border_layer) {
+    layer_destroy(s_announcement_border_layer);
+    s_announcement_border_layer = NULL;
+  }
 }
 
 // --- Station Picker Menu Callbacks ---
@@ -658,6 +910,36 @@ static void inbox_received_handler(DictionaryIterator *iter, void *context) {
     }
     menu_layer_reload_data(s_main_menu);
 
+  } else if (cmd == 6) {
+    Tuple *count_t = dict_find(iter, MESSAGE_KEY_ANNOUNCEMENT_COUNT);
+    Tuple *type_t = dict_find(iter, MESSAGE_KEY_ANNOUNCEMENT_TYPE);
+    Tuple *summary_t = dict_find(iter, MESSAGE_KEY_ANNOUNCEMENT_SUMMARY);
+    Tuple *text_t = dict_find(iter, MESSAGE_KEY_ANNOUNCEMENT_TEXT);
+    s_announcement_count = count_t ? count_t->value->int32 : 0;
+    if (s_announcement_count < 0) s_announcement_count = 0;
+    if (type_t) {
+      snprintf(s_announcement_type, sizeof(s_announcement_type), "%s",
+               type_t->value->cstring);
+    } else {
+      s_announcement_type[0] = '\0';
+    }
+    if (summary_t) {
+      snprintf(s_announcement_summary, sizeof(s_announcement_summary), "%s",
+               summary_t->value->cstring);
+    } else {
+      s_announcement_summary[0] = '\0';
+    }
+    if (text_t) {
+      snprintf(s_announcement_text, sizeof(s_announcement_text), "%s",
+               text_t->value->cstring);
+    } else {
+      s_announcement_text[0] = '\0';
+    }
+    s_announcements_state_received = true;
+    announcement_view_update();
+    menu_layer_reload_data(s_main_menu);
+    main_apply_default_selection();
+
   } else if (cmd == 4) {
     Tuple *position_t = dict_find(iter, MESSAGE_KEY_CLOCK_POSITION);
     Tuple *style_t = dict_find(iter, MESSAGE_KEY_CLOCK_STYLE);
@@ -670,6 +952,11 @@ static void inbox_received_handler(DictionaryIterator *iter, void *context) {
     Tuple *vibration_t = dict_find(iter, MESSAGE_KEY_FOLLOW_VIBRATION);
     Tuple *alert_minutes_t = dict_find(iter, MESSAGE_KEY_FOLLOW_ALERT_MINUTES);
     Tuple *alert_vibration_t = dict_find(iter, MESSAGE_KEY_FOLLOW_ALERT_VIBRATION);
+    Tuple *announcements_enabled_t =
+      dict_find(iter, MESSAGE_KEY_ANNOUNCEMENTS_ENABLED);
+    Tuple *default_section_t = dict_find(iter, MESSAGE_KEY_DEFAULT_SECTION);
+    Tuple *announcement_font_size_t =
+      dict_find(iter, MESSAGE_KEY_ANNOUNCEMENT_FONT_SIZE);
     if (position_t) {
       int position = position_t->value->int32;
       if (position == CLOCK_POSITION_TOP || position == CLOCK_POSITION_BOTTOM) {
@@ -736,6 +1023,30 @@ static void inbox_received_handler(DictionaryIterator *iter, void *context) {
       persist_write_bool(PERSIST_KEY_FOLLOW_ALERT_VIBRATION,
                          s_follow_alert_vibration);
     }
+    if (announcements_enabled_t) {
+      s_announcements_enabled =
+        announcements_enabled_t->value->int32 != 0;
+    }
+    if (default_section_t) {
+      int section = default_section_t->value->int32;
+      if (section >= DEFAULT_SECTION_STATION &&
+          section <= DEFAULT_SECTION_SOUTHBOUND) {
+        s_default_section = section;
+      }
+    }
+    if (announcement_font_size_t) {
+      int size = announcement_font_size_t->value->int32;
+      if (size >= ANNOUNCEMENT_FONT_SMALL &&
+          size <= ANNOUNCEMENT_FONT_LARGE) {
+        s_announcement_font_size = size;
+      }
+    }
+    s_default_selection_pending = true;
+    s_favorites_state_received = false;
+    s_announcements_state_received = false;
+    menu_layer_reload_data(s_main_menu);
+    main_apply_default_selection();
+    announcement_view_update();
     if (s_detail_layer) {
       detail_check_station_alert();
       layer_mark_dirty(s_detail_layer);
@@ -834,7 +1145,9 @@ static void inbox_received_handler(DictionaryIterator *iter, void *context) {
 
     if (dir == 2 && cnt == 0) {
       s_pinned_count = 0;
+      s_favorites_state_received = true;
       menu_layer_reload_data(s_main_menu);
+      main_apply_default_selection();
       return;
     }
 
@@ -849,6 +1162,7 @@ static void inbox_received_handler(DictionaryIterator *iter, void *context) {
       target = &s_south_trains[idx];
     } else if (dir == 2) {
       s_pinned_count = cnt;
+      s_favorites_state_received = true;
       target = &s_pinned_trains[idx];
     }
 
@@ -928,6 +1242,7 @@ static void inbox_received_handler(DictionaryIterator *iter, void *context) {
       if (target->line_count > 0) target->color = target->line_colors[0];
     }
     menu_layer_reload_data(s_main_menu);
+    main_apply_default_selection();
     if (s_detail_waiting_for_fallback && dir == s_detail_direction) {
       detail_resume_with_next_estimate(target, idx);
     }
@@ -974,7 +1289,8 @@ static void main_window_load(Window *window) {
     .select_long_click = main_select_long_click,
   });
   menu_layer_set_center_focused(s_main_menu, PBL_IF_ROUND_ELSE(true, false));
-  menu_layer_set_selected_index(s_main_menu, MenuIndex(1, 0),
+  menu_layer_set_selected_index(s_main_menu,
+                                MenuIndex(main_default_section_index(), 0),
                                 MenuRowAlignCenter, false);
   menu_layer_set_click_config_onto_window(s_main_menu, window);
   layer_add_child(window_layer, menu_layer_get_layer(s_main_menu));
@@ -2443,6 +2759,12 @@ static void init(void) {
     .unload = station_window_unload,
   });
 
+  s_announcement_window = window_create();
+  window_set_window_handlers(s_announcement_window, (WindowHandlers){
+    .load = announcement_window_load,
+    .unload = announcement_window_unload,
+  });
+
   s_detail_window = window_create();
   window_set_window_handlers(s_detail_window, (WindowHandlers){
     .load = detail_window_load,
@@ -2450,13 +2772,14 @@ static void init(void) {
   });
 
   app_message_register_inbox_received(inbox_received_handler);
-  app_message_open(512, 128);
+  app_message_open(1024, 128);
 
   window_stack_push(s_main_window, true);
 }
 
 static void deinit(void) {
   window_destroy(s_detail_window);
+  window_destroy(s_announcement_window);
   window_destroy(s_station_window);
   window_destroy(s_main_window);
 }

@@ -23,6 +23,10 @@
       "location",
       "configurable"
     ],
+    "usesPermissions": [
+      "ACCESS_INTERNET",
+      "ACCESS_LOCATION"
+    ],
     "messageKeys": [
       "CMD",
       "STATION_ABBR",
@@ -46,6 +50,13 @@
       "TRAIN_TARGET_MINUTE",
       "REQUEST_ID",
       "ARRIVAL_COUNT",
+      "ANNOUNCEMENT_COUNT",
+      "ANNOUNCEMENT_TYPE",
+      "ANNOUNCEMENT_SUMMARY",
+      "ANNOUNCEMENT_TEXT",
+      "ANNOUNCEMENTS_ENABLED",
+      "DEFAULT_SECTION",
+      "ANNOUNCEMENT_FONT_SIZE",
       "CLOCK_POSITION",
       "CLOCK_STYLE",
       "CLOCK_LARGE",

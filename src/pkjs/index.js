@@ -16,13 +16,19 @@ var FOLLOW_VIBRATION_STORAGE_KEY = 'bartwatch_follow_vibration_v1';
 var FOLLOW_ALERTS_STORAGE_KEY = 'bartwatch_follow_alerts_v1';
 var FOLLOW_ALERT_VIBRATION_STORAGE_KEY = 'bartwatch_follow_alert_vibration_v1';
 var RIDE_LIMIT_STORAGE_KEY = 'bartwatch_ride_limit_v1';
+var ANNOUNCEMENTS_ENABLED_STORAGE_KEY = 'bartwatch_announcements_enabled_v1';
+var DEFAULT_SECTION_STORAGE_KEY = 'bartwatch_default_section_v1';
+var ANNOUNCEMENT_FONT_SIZE_STORAGE_KEY = 'bartwatch_announcement_font_size_v1';
 
 var currentStation = null;
 var lastCoords = null;
 var refreshTimer = null;
 var latestItemsByDirection = {};
 var tripDurationCache = {};
+var stationScheduleCache = {};
+var scheduleRequestId = 0;
 var MAX_DETAIL_TRAINS = 8;
+var STATION_SCHEDULE_CACHE_MILLIS = 6 * 60 * 60 * 1000;
 
 var stationList = [
   { abbr: '12TH', name: '12th St. Oakland', lat: 37.803664, lon: -122.271604 },
@@ -193,6 +199,35 @@ function getRideLimit() {
   return limit >= 1 && limit <= 6 ? limit : 6;
 }
 
+function getAnnouncementsEnabled() {
+  return localStorage.getItem(ANNOUNCEMENTS_ENABLED_STORAGE_KEY) !== 'off';
+}
+
+function getDefaultSection() {
+  var section = localStorage.getItem(DEFAULT_SECTION_STORAGE_KEY);
+  return ['station', 'announcements', 'favorites', 'northbound', 'southbound']
+    .indexOf(section) !== -1 ? section : 'announcements';
+}
+
+function getDefaultSectionCode() {
+  return {
+    station: 0,
+    announcements: 1,
+    favorites: 2,
+    northbound: 3,
+    southbound: 4
+  }[getDefaultSection()];
+}
+
+function getAnnouncementFontSize() {
+  var size = localStorage.getItem(ANNOUNCEMENT_FONT_SIZE_STORAGE_KEY);
+  return ['small', 'medium', 'large'].indexOf(size) !== -1 ? size : 'medium';
+}
+
+function getAnnouncementFontSizeCode() {
+  return { small: 0, medium: 1, large: 2 }[getAnnouncementFontSize()];
+}
+
 // --- Haversine Distance ---
 function getDistance(lat1, lon1, lat2, lon2) {
   var R = 3958.76;
@@ -299,6 +334,190 @@ function getEstimateMinutes(estimate) {
   return isNaN(minutes) ? Infinity : minutes;
 }
 
+function stationAbbrForHeadStation(headStation) {
+  var aliases = {
+    'berryessa': 'BERY',
+    'berryessanorthsanjose': 'BERY',
+    'oakairport': 'OAKL',
+    'oaklandinternationalairport': 'OAKL',
+    'pittsburgbaypoint': 'PITT',
+    'sanfranciscointlairport': 'SFIA',
+    'sanfranciscointernationalairport': 'SFIA',
+    'sfoairport': 'SFIA',
+    'warmspringssouthfremont': 'WARM'
+  };
+  var labels = String(headStation || '').split(/\s+\/\s+/);
+  for (var labelIndex = labels.length - 1; labelIndex >= 0; labelIndex--) {
+    var normalized = labels[labelIndex].toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (aliases[normalized]) return aliases[normalized];
+    for (var i = 0; i < stationList.length; i++) {
+      if (stationList[i].name.toLowerCase().replace(/[^a-z0-9]/g, '') === normalized) {
+        return stationList[i].abbr;
+      }
+    }
+  }
+  return null;
+}
+
+function parseClockMinutes(value) {
+  var match = String(value || '').match(/^\s*(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)/i);
+  if (!match) return null;
+  var hour = parseInt(match[1], 10) % 12;
+  if (match[3].toUpperCase() === 'PM') hour += 12;
+  return hour * 60 + parseInt(match[2], 10);
+}
+
+function getScheduleNowMinutes(data) {
+  var serverTime = data && data.root && parseClockMinutes(data.root.time);
+  if (serverTime !== null && serverTime !== undefined) {
+    var fetchedAt = data.bartFetchedAt || Date.now();
+    return (serverTime + Math.floor((Date.now() - fetchedAt) / 60000)) % 1440;
+  }
+  var now = new Date();
+  return now.getHours() * 60 + now.getMinutes();
+}
+
+function scheduleRowsForStation(data, nowMinutes) {
+  var stationData = data && data.root && data.root.station;
+  if (Array.isArray(stationData)) stationData = stationData[0];
+  var items = stationData && stationData.item;
+  if (!items) return [];
+  if (!Array.isArray(items)) items = [items];
+
+  return items.map(function(item) {
+    if (!item) return null;
+    var termAbbr = stationAbbrForHeadStation(item['@trainHeadStation']);
+    var scheduledMinute = parseClockMinutes(item['@origTime']);
+    if (!termAbbr || scheduledMinute === null) return null;
+    var minutes = scheduledMinute - nowMinutes;
+    if (minutes < -20 * 60) minutes += 24 * 60;
+    if (minutes < -1) return null;
+    return {
+      termAbbr: termAbbr,
+      minutes: Math.max(0, minutes),
+      platform: item['@platform'] || '',
+      hexcolor: '#888888'
+    };
+  }).filter(Boolean).sort(function(a, b) {
+    return a.minutes - b.minutes;
+  });
+}
+
+function nearestScheduleIndex(scheduled, matched, estimate) {
+  var minutes = getEstimateMinutes(estimate);
+  var nearest = -1;
+  var nearestDifference = Infinity;
+  for (var i = 0; i < scheduled.length; i++) {
+    if (matched[i] || scheduled[i].canceled) continue;
+    var difference = Math.abs(scheduled[i].scheduledMinute - minutes);
+    if (difference < nearestDifference) {
+      nearest = i;
+      nearestDifference = difference;
+    }
+  }
+  return nearest;
+}
+
+function mergeTrainEstimates(scheduled, realtime, rideLimit, fallbackColor) {
+  var candidates = scheduled.map(function(estimate) {
+    return {
+      minutes: estimate.minutes,
+      scheduledMinute: estimate.minutes,
+      platform: estimate.platform,
+      hexcolor: fallbackColor,
+      canceled: false
+    };
+  });
+  var matched = {};
+  var realtimeOnly = [];
+
+  realtime.slice().sort(function(a, b) {
+    return getEstimateMinutes(a) - getEstimateMinutes(b);
+  }).forEach(function(estimate) {
+    if (estimate.cancelflag === '1') {
+      var canceledIndex = nearestScheduleIndex(candidates, matched, estimate);
+      if (canceledIndex >= 0) {
+        matched[canceledIndex] = true;
+        candidates[canceledIndex].canceled = true;
+      }
+      return;
+    }
+    if (estimate.dynamicflag === '1') {
+      realtimeOnly.push(estimate);
+      return;
+    }
+
+    var scheduleIndex = nearestScheduleIndex(candidates, matched, estimate);
+    if (scheduleIndex < 0) {
+      realtimeOnly.push(estimate);
+      return;
+    }
+    matched[scheduleIndex] = true;
+    candidates[scheduleIndex] = {
+      minutes: getEstimateMinutes(estimate),
+      scheduledMinute: candidates[scheduleIndex].scheduledMinute,
+      platform: estimate.platform || candidates[scheduleIndex].platform,
+      hexcolor: estimate.hexcolor || fallbackColor,
+      canceled: false
+    };
+  });
+
+  realtimeOnly = realtimeOnly.map(function(estimate) {
+    return {
+      minutes: getEstimateMinutes(estimate),
+      platform: estimate.platform || '',
+      hexcolor: estimate.hexcolor || fallbackColor,
+      canceled: false
+    };
+  });
+
+  return candidates.filter(function(estimate) {
+    return !estimate.canceled;
+  }).concat(realtimeOnly).sort(function(a, b) {
+    return a.minutes - b.minutes;
+  }).slice(0, rideLimit).map(function(estimate) {
+    return {
+      minutes: estimate.minutes,
+      platform: estimate.platform || '',
+      hexcolor: estimate.hexcolor || fallbackColor
+    };
+  });
+}
+
+function makeDepartureRow(station, termAbbr, estimates, direction, sourceOrder) {
+  if (!estimates.length) return null;
+  var hexColor = estimates[0].hexcolor || '#FFFFFF';
+  var minNums = estimates.map(function(estimate) {
+    return estimate.minutes;
+  });
+  var minsText = minNums.map(function(minutes) {
+    return minutes <= 0 ? 'Now' : minutes + 'm';
+  });
+  var lines = getTrainLines(estimates);
+  return {
+    termAbbr: termAbbr,
+    estimates: estimates.slice(0, MAX_DETAIL_TRAINS).map(function(estimate) {
+      return {
+        minutes: estimate.minutes,
+        platform: estimate.platform || '',
+        color: parseInt((estimate.hexcolor || hexColor).replace('#', ''), 16)
+      };
+    }),
+    title: station.abbr + ' -> ' + termAbbr,
+    subtitle: minsText.join(', '),
+    shortDeps: minsText.slice(0, 2).join(', '),
+    arrival: '',
+    color: lines.colors.length ? lines.colors[0] : parseInt(hexColor.replace('#', ''), 16),
+    lineColors: lines.colors,
+    lineNames: lines.names,
+    platform: estimates[0].platform || '',
+    followingPlatform: estimates.length > 1 ? estimates[1].platform || '' : '',
+    minNums: minNums,
+    firstMin: isNaN(minNums[0]) ? 999 : minNums[0],
+    sourceOrder: sourceOrder
+  };
+}
+
 function getRouteStops(origAbbr, terminusAbbr, lineColor) {
   var corridorByLine = {
     Yellow: 4,
@@ -367,11 +586,245 @@ function fetchTripDuration(origAbbr, destAbbr, callback) {
   xhr.send();
 }
 
-// --- Fetch & Rank Real-Time Schedule ---
+function fetchStationSchedule(station, callback, force) {
+  var cached = stationScheduleCache[station.abbr];
+  if (!force && cached && Date.now() - cached.fetchedAt < STATION_SCHEDULE_CACHE_MILLIS) {
+    callback(cached.data, null);
+    return;
+  }
+  var url = BASE_URL + '/sched.aspx?cmd=stnsched&orig=' + station.abbr +
+    '&key=' + BART_API_KEY + '&json=y';
+  requestJson(url, function(data, error) {
+    if (error) {
+      callback(null, error);
+      return;
+    }
+    if (!data.root || !data.root.station) {
+      callback(null, 'Station schedule missing');
+      return;
+    }
+    data.bartFetchedAt = Date.now();
+    stationScheduleCache[station.abbr] = {
+      data: data,
+      fetchedAt: data.bartFetchedAt
+    };
+    callback(data, null);
+  });
+}
+
+function requestJson(url, callback) {
+  var xhr = new XMLHttpRequest();
+  xhr.open('GET', url, true);
+  xhr.onload = function() {
+    if (xhr.status !== 200) {
+      callback(null, 'HTTP ' + xhr.status);
+      return;
+    }
+    var data;
+    try {
+      data = JSON.parse(xhr.responseText);
+    } catch (error) {
+      callback(null, 'Parse error: ' + error);
+      return;
+    }
+    callback(data, null);
+  };
+  xhr.onerror = function() {
+    callback(null, 'Network error');
+  };
+  xhr.send();
+}
+
+// --- Merge realtime ETDs with the station's full daily schedule ---
+function buildSchedule(station, rideLimit, etdData, scheduleData) {
+  var stationData = etdData && etdData.root && etdData.root.station;
+  if (Array.isArray(stationData)) stationData = stationData[0];
+  var scheduleRows = scheduleRowsForStation(
+    scheduleData,
+    getScheduleNowMinutes(etdData || scheduleData)
+  );
+  var allTrains = [];
+  var north = [];
+  var south = [];
+
+  try {
+    var etds = stationData && stationData.etd;
+    if (etds && !Array.isArray(etds)) etds = [etds];
+    (etds || []).forEach(function(train) {
+      var termAbbr = train.abbreviation;
+      var realtime = Array.isArray(train.estimate) ? train.estimate : [train.estimate];
+      realtime = realtime.filter(Boolean).sort(function(a, b) {
+        return getEstimateMinutes(a) - getEstimateMinutes(b);
+      });
+      var fallbackColor = realtime.length && realtime[0].hexcolor
+        ? realtime[0].hexcolor : '#888888';
+      var estimates = mergeTrainEstimates(
+        scheduleRows.filter(function(row) { return row.termAbbr === termAbbr; }),
+        realtime,
+        rideLimit,
+        fallbackColor
+      );
+      if (!estimates.length) return;
+      var terminal = stationList.filter(function(item) {
+        return item.abbr === termAbbr;
+      })[0];
+      var direction = realtime.length && realtime[0].direction
+        ? realtime[0].direction.toLowerCase()
+        : (terminal && terminal.lat > station.lat ? 'north' : 'south');
+      var row = makeDepartureRow(station, termAbbr, estimates, direction, allTrains.length);
+      allTrains.push(row);
+      if (direction === 'north') north.push(row);
+      else south.push(row);
+    });
+
+    var scheduleByTerminal = {};
+    scheduleRows.forEach(function(row) {
+      if (!scheduleByTerminal[row.termAbbr]) scheduleByTerminal[row.termAbbr] = [];
+      scheduleByTerminal[row.termAbbr].push(row);
+    });
+    Object.keys(scheduleByTerminal).forEach(function(termAbbr) {
+      if (allTrains.some(function(row) { return row.termAbbr === termAbbr; })) return;
+      var terminal = stationList.filter(function(item) { return item.abbr === termAbbr; })[0];
+      if (!terminal) return;
+      var direction = terminal.lat > station.lat ? 'north' : 'south';
+      var estimates = mergeTrainEstimates(
+        scheduleByTerminal[termAbbr],
+        [],
+        rideLimit,
+        '#888888'
+      );
+      var row = makeDepartureRow(station, termAbbr, estimates, direction, allTrains.length);
+      if (!row) return;
+      allTrains.push(row);
+      if (direction === 'north') north.push(row);
+      else south.push(row);
+    });
+
+    function compareDepartureRows(a, b) {
+      return a.firstMin - b.firstMin || a.sourceOrder - b.sourceOrder;
+    }
+    north.sort(compareDepartureRows);
+    south.sort(compareDepartureRows);
+
+    pushSection(0, north, false);
+    pushSection(1, south, false);
+
+    var favs = getFavorites().filter(function(f) { return f.orig === station.abbr; });
+    if (favs.length === 0) {
+      pushSection(2, [], true);
+      return;
+    }
+
+    var uniqueDests = [];
+    for (var i = 0; i < favs.length; i++) {
+      if (uniqueDests.indexOf(favs[i].dest) === -1) {
+        uniqueDests.push(favs[i].dest);
+      }
+    }
+
+    var durationsByDest = {};
+    var pending = uniqueDests.length;
+
+    function buildAndSendPinned() {
+      var groupedEntries = [];
+      var entryByTerm = {};
+
+      for (var fIdx = 0; fIdx < favs.length; fIdx++) {
+        var fav = favs[fIdx];
+        var rideMins = durationsByDest[fav.dest];
+        var matching = allTrains.filter(function(t) {
+          return trainServesDestination(station.abbr, t.termAbbr, fav.dest);
+        }).sort(function(a, b) {
+          return a.firstMin - b.firstMin;
+        });
+
+        for (var mIdx = 0; mIdx < matching.length; mIdx++) {
+          var matchTrain = matching[mIdx];
+          var arrStr = '';
+          if (rideMins) {
+            var arrTimes = matchTrain.minNums.slice(0, 2).map(function(depMin) {
+              return isNaN(depMin) ? '' : formatArrivalClock(depMin + rideMins);
+            }).filter(function(s) { return s.length > 0; });
+            arrStr = fav.dest + ': ' + arrTimes.join(', ') + ' (' + rideMins + 'm)';
+          } else {
+            arrStr = 'To ' + fav.dest;
+          }
+
+          var existing = entryByTerm[matchTrain.termAbbr];
+          if (!existing) {
+            existing = {
+              train: matchTrain,
+              destsSeen: [],
+              arrivalLines: [],
+              arrivalStops: []
+            };
+            entryByTerm[matchTrain.termAbbr] = existing;
+            groupedEntries.push(existing);
+
+          }
+          if (existing.destsSeen.indexOf(fav.dest) === -1) {
+            existing.destsSeen.push(fav.dest);
+            if (existing.arrivalStops.length < 64) {
+              existing.arrivalStops.push({
+                station: fav.dest,
+                tripMinutes: rideMins === null ? -1 : rideMins
+              });
+            }
+            if (existing.arrivalLines.length < rideLimit) {
+              existing.arrivalLines.push(arrStr);
+            }
+          }
+        }
+      }
+
+      var pinnedRows = groupedEntries.map(function(entry) {
+        return {
+          // Keep the route and departures concise so destination arrival rows have room.
+          title: '★ ' + entry.train.termAbbr + ' (' + entry.train.shortDeps + ')',
+          subtitle: '',
+          arrival: entry.arrivalLines.join('\n'),
+          arrivalStops: entry.arrivalStops,
+          estimates: entry.train.estimates,
+          termAbbr: entry.train.termAbbr,
+          color: entry.train.color,
+          lineColors: entry.train.lineColors,
+          lineNames: entry.train.lineNames,
+          platform: entry.train.platform,
+          followingPlatform: entry.train.followingPlatform,
+          minNums: entry.train.minNums,
+          firstMin: entry.train.firstMin,
+          sourceOrder: entry.train.sourceOrder
+        };
+      });
+      pinnedRows.sort(function(a, b) {
+        return a.firstMin - b.firstMin || a.sourceOrder - b.sourceOrder;
+      });
+
+      pushSection(2, pinnedRows, true);
+    }
+
+    for (var dIdx = 0; dIdx < uniqueDests.length; dIdx++) {
+      (function(destAbbr) {
+        fetchTripDuration(station.abbr, destAbbr, function(tripMins) {
+          durationsByDest[destAbbr] = tripMins;
+          pending--;
+          if (pending === 0) {
+            buildAndSendPinned();
+          }
+        });
+      })(uniqueDests[dIdx]);
+    }
+  } catch (error) {
+    console.log('Schedule projection error: ' + error);
+    sendScheduleError('Parse error');
+  }
+}
+
 function fetchSchedule(station, distanceLabel) {
   if (!station) return;
   currentStation = station;
   var rideLimit = getRideLimit();
+  var requestId = ++scheduleRequestId;
 
   var headerSub = distanceLabel ? (station.abbr + ' • ' + distanceLabel) : station.abbr;
   queueMessage({
@@ -381,191 +834,48 @@ function fetchSchedule(station, distanceLabel) {
     FOLLOW_ALERT_MINUTES: getFollowAlertMinutes(station.abbr)
   });
 
-  var url = BASE_URL + '/etd.aspx?cmd=etd&orig=' + station.abbr + '&key=' + BART_API_KEY + '&json=y';
-  var xhr = new XMLHttpRequest();
-  xhr.open('GET', url, true);
-  xhr.onload = function() {
-    if (xhr.status !== 200) {
-      sendScheduleError('HTTP ' + xhr.status);
+  var etdData = null;
+  var scheduleData = null;
+  var etdError = null;
+  var scheduleError = null;
+  var responses = 0;
+  function finish() {
+    responses++;
+    if (responses < 2 || requestId !== scheduleRequestId) return;
+    if (!etdData && !scheduleData) {
+      sendScheduleError(etdError || scheduleError || 'Network error');
       return;
     }
-    try {
-      var data = JSON.parse(xhr.responseText);
-      var stnData = data.root.station[0];
-      var allTrains = [];
-      var north = [];
-      var south = [];
-
-      if (stnData && stnData.etd) {
-        var etds = Array.isArray(stnData.etd) ? stnData.etd : [stnData.etd];
-        etds.forEach(function(train) {
-          var estimates = Array.isArray(train.estimate) ? train.estimate : [train.estimate];
-          estimates.sort(function(a, b) {
-            return getEstimateMinutes(a) - getEstimateMinutes(b);
-          });
-          estimates = estimates.slice(0, rideLimit);
-          var dir = estimates[0].direction.toLowerCase();
-          var hexColor = estimates[0].hexcolor || '#FFFFFF';
-          var minNums = estimates.map(function(est) {
-            return est.minutes === 'Leaving' ? 0 : parseInt(est.minutes, 10);
-          });
-          var minsText = estimates.map(function(est) {
-            return est.minutes === 'Leaving' ? 'Now' : est.minutes + 'm';
-          });
-          var lines = getTrainLines(estimates);
-
-          var row = {
-            termAbbr: train.abbreviation,
-            estimates: estimates.slice(0, MAX_DETAIL_TRAINS).map(function(est) {
-              return {
-                minutes: est.minutes === 'Leaving' ? 0 : parseInt(est.minutes, 10),
-                platform: est.platform || '',
-                color: parseInt((est.hexcolor || hexColor).replace('#', ''), 16)
-              };
-            }),
-            title: station.abbr + ' -> ' + train.abbreviation,
-            subtitle: minsText.join(', '),
-            shortDeps: minsText.slice(0, 2).join(', '),
-            arrival: '',
-            color: lines.colors.length ? lines.colors[0] : parseInt(hexColor.replace('#', ''), 16),
-            lineColors: lines.colors,
-            lineNames: lines.names,
-            platform: estimates[0].platform || '',
-            followingPlatform: estimates.length > 1 ? estimates[1].platform || '' : '',
-            minNums: minNums,
-            firstMin: isNaN(minNums[0]) ? 999 : minNums[0],
-            sourceOrder: allTrains.length
-          };
-
-          allTrains.push(row);
-          if (dir === 'north') north.push(row);
-          else south.push(row);
-        });
-      }
-
-      function compareDepartureRows(a, b) {
-        return a.firstMin - b.firstMin || a.sourceOrder - b.sourceOrder;
-      }
-      north.sort(compareDepartureRows);
-      south.sort(compareDepartureRows);
-
-      pushSection(0, north, false);
-      pushSection(1, south, false);
-
-      var favs = getFavorites().filter(function(f) { return f.orig === station.abbr; });
-      if (favs.length === 0) {
-        pushSection(2, [], true);
-        return;
-      }
-
-      var uniqueDests = [];
-      for (var i = 0; i < favs.length; i++) {
-        if (uniqueDests.indexOf(favs[i].dest) === -1) {
-          uniqueDests.push(favs[i].dest);
-        }
-      }
-
-      var durationsByDest = {};
-      var pending = uniqueDests.length;
-
-      function buildAndSendPinned() {
-        var groupedEntries = [];
-        var entryByTerm = {};
-
-        for (var fIdx = 0; fIdx < favs.length; fIdx++) {
-          var fav = favs[fIdx];
-          var rideMins = durationsByDest[fav.dest];
-          var matching = allTrains.filter(function(t) {
-            return trainServesDestination(station.abbr, t.termAbbr, fav.dest);
-          }).sort(function(a, b) {
-            return a.firstMin - b.firstMin;
-          });
-
-          for (var mIdx = 0; mIdx < matching.length; mIdx++) {
-            var matchTrain = matching[mIdx];
-            var arrStr = '';
-            if (rideMins) {
-              var arrTimes = matchTrain.minNums.slice(0, 2).map(function(depMin) {
-                return isNaN(depMin) ? '' : formatArrivalClock(depMin + rideMins);
-              }).filter(function(s) { return s.length > 0; });
-              arrStr = fav.dest + ': ' + arrTimes.join(', ') + ' (' + rideMins + 'm)';
-            } else {
-              arrStr = 'To ' + fav.dest;
-            }
-
-            var existing = entryByTerm[matchTrain.termAbbr];
-            if (!existing) {
-              existing = {
-                train: matchTrain,
-                destsSeen: [],
-                arrivalLines: [],
-                arrivalStops: []
-              };
-              entryByTerm[matchTrain.termAbbr] = existing;
-              groupedEntries.push(existing);
-
-            }
-            if (existing.destsSeen.indexOf(fav.dest) === -1) {
-              existing.destsSeen.push(fav.dest);
-              if (existing.arrivalStops.length < 64) {
-                existing.arrivalStops.push({
-                  station: fav.dest,
-                  tripMinutes: rideMins === null ? -1 : rideMins
-                });
-              }
-              if (existing.arrivalLines.length < rideLimit) {
-                existing.arrivalLines.push(arrStr);
-              }
-            }
-          }
-        }
-
-        var pinnedRows = groupedEntries.map(function(entry) {
-          return {
-            // Keep the route and departures concise so destination arrival rows have room.
-            title: '★ ' + entry.train.termAbbr + ' (' + entry.train.shortDeps + ')',
-            subtitle: '',
-            arrival: entry.arrivalLines.join('\n'),
-            arrivalStops: entry.arrivalStops,
-            estimates: entry.train.estimates,
-            termAbbr: entry.train.termAbbr,
-            color: entry.train.color,
-            lineColors: entry.train.lineColors,
-            lineNames: entry.train.lineNames,
-            platform: entry.train.platform,
-            followingPlatform: entry.train.followingPlatform,
-            minNums: entry.train.minNums,
-            firstMin: entry.train.firstMin,
-            sourceOrder: entry.train.sourceOrder
-          };
-        });
-        pinnedRows.sort(function(a, b) {
-          return a.firstMin - b.firstMin || a.sourceOrder - b.sourceOrder;
-        });
-
-        pushSection(2, pinnedRows, true);
-      }
-
-      for (var dIdx = 0; dIdx < uniqueDests.length; dIdx++) {
-        (function(destAbbr) {
-          fetchTripDuration(station.abbr, destAbbr, function(tripMins) {
-            durationsByDest[destAbbr] = tripMins;
-            pending--;
-            if (pending === 0) {
-              buildAndSendPinned();
-            }
-          });
-        })(uniqueDests[dIdx]);
-      }
-    } catch (e) {
-      console.log('ETD parse error: ' + e);
-      sendScheduleError('Parse error');
+    var etdDate = etdData && etdData.root && etdData.root.date;
+    var scheduleDate = scheduleData && scheduleData.root && scheduleData.root.date;
+    if (etdDate && scheduleDate && etdDate !== scheduleDate) {
+      fetchStationSchedule(station, function(data, error) {
+        if (requestId !== scheduleRequestId) return;
+        scheduleData = data;
+        scheduleError = error;
+        if (scheduleError) console.log('Station schedule unavailable: ' + scheduleError);
+        if (etdError) console.log('Realtime ETDs unavailable: ' + etdError);
+        buildSchedule(station, rideLimit, etdData, scheduleData);
+      }, true);
+      return;
     }
-  };
-  xhr.onerror = function() {
-    sendScheduleError('Network error');
-  };
-  xhr.send();
+    if (scheduleError) console.log('Station schedule unavailable: ' + scheduleError);
+    if (etdError) console.log('Realtime ETDs unavailable: ' + etdError);
+    buildSchedule(station, rideLimit, etdData, scheduleData);
+  }
+
+  var etdUrl = BASE_URL + '/etd.aspx?cmd=etd&orig=' + station.abbr +
+    '&key=' + BART_API_KEY + '&json=y';
+  requestJson(etdUrl, function(data, error) {
+    etdData = data;
+    etdError = error;
+    finish();
+  });
+  fetchStationSchedule(station, function(data, error) {
+    scheduleData = data;
+    scheduleError = error;
+    finish();
+  });
 }
 
 function pushSection(dirIndex, items, allowEmpty) {
@@ -859,6 +1169,9 @@ function buildConfigHtml() {
     'var followAlerts = ' + JSON.stringify(getFollowAlerts()) + ';',
     'var followAlertVibrationEnabled = ' + JSON.stringify(getFollowAlertVibrationEnabled()) + ';',
     'var rideLimit = ' + JSON.stringify(getRideLimit()) + ';',
+    'var announcementsEnabled = ' + JSON.stringify(getAnnouncementsEnabled()) + ';',
+    'var defaultSection = ' + JSON.stringify(getDefaultSection()) + ';',
+    'var announcementFontSize = ' + JSON.stringify(getAnnouncementFontSize()) + ';',
     'var defaultAlertStation = ' + JSON.stringify(currentStation ? currentStation.abbr : 'BAYF') + ';',
     'var origSel = document.getElementById("orig");',
     'var destSel = document.getElementById("dest");',
@@ -876,6 +1189,9 @@ function buildConfigHtml() {
     'var alertMinutesSel = document.getElementById("alert-minutes");',
     'var alertVibrationSel = document.getElementById("alert-vibration");',
     'var rideLimitSel = document.getElementById("ride-limit");',
+    'var announcementsEnabledSel = document.getElementById("announcements-enabled");',
+    'var defaultSectionSel = document.getElementById("default-section");',
+    'var announcementFontSizeSel = document.getElementById("announcement-font-size");',
     'for (var i = 0; i < stations.length; i++) {',
     '  var s = stations[i];',
     '  var o1 = document.createElement("option"); o1.value = s.abbr; o1.text = s.name + " (" + s.abbr + ")"; origSel.add(o1);',
@@ -895,6 +1211,9 @@ function buildConfigHtml() {
     'alertMinutesSel.value = String(followAlerts[alertStationSel.value] || 0);',
     'alertVibrationSel.value = followAlertVibrationEnabled ? "on" : "off";',
     'rideLimitSel.value = String(rideLimit);',
+    'announcementsEnabledSel.value = announcementsEnabled ? "on" : "off";',
+    'defaultSectionSel.value = defaultSection;',
+    'announcementFontSizeSel.value = announcementFontSize;',
     'alertStationSel.addEventListener("change", function() {',
     '  alertMinutesSel.value = String(followAlerts[alertStationSel.value] || 0);',
     '});',
@@ -983,7 +1302,7 @@ function buildConfigHtml() {
     'function saveAndClose() {',
     '  var match = window.location.search.match(/[?&]return_to=([^&]+)/);',
     '  var returnTo = match ? decodeURIComponent(match[1]) : "pebblejs://close#";',
-    '  location.href = returnTo + encodeURIComponent(JSON.stringify({ favorites: favorites, clockPosition: clockSel.value, digitalClock: digitalClockSel.value, analogClock: analogClockSel.value, clockSize: clockSizeSel.value, colorBlindMode: colorBlindSel.value, labelSize: labelSizeSel.value, countdownSize: countdownSizeSel.value, followVibrationInterval: followVibrationSel.value, followAlerts: followAlerts, followAlertVibration: alertVibrationSel.value, rideLimit: rideLimitSel.value }));',
+    '  location.href = returnTo + encodeURIComponent(JSON.stringify({ favorites: favorites, clockPosition: clockSel.value, digitalClock: digitalClockSel.value, analogClock: analogClockSel.value, clockSize: clockSizeSel.value, colorBlindMode: colorBlindSel.value, labelSize: labelSizeSel.value, countdownSize: countdownSizeSel.value, followVibrationInterval: followVibrationSel.value, followAlerts: followAlerts, followAlertVibration: alertVibrationSel.value, rideLimit: rideLimitSel.value, announcementsEnabled: announcementsEnabledSel.value, defaultSection: defaultSectionSel.value, announcementFontSize: announcementFontSizeSel.value }));',
     '}',
     'render();'
   ].join('\n');
@@ -1044,7 +1363,13 @@ function buildConfigHtml() {
     '<select id="countdown-size"><option value="small">Small (32)</option><option value="medium">Medium (48)</option><option value="large">Large (63)</option></select></div>',
     '<div class="card"><label for="ride-limit">Maximum rides per line</label>',
     '<select id="ride-limit"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option></select>',
-    '<p class="sub">Limits the full-screen train queue and Favorite Routes summary. Lists can still be scrolled; the API may return fewer estimates.</p></div>',
+    '<p class="sub">Limits departures shown in the full-screen queue and Favorite Routes summary. Live ETDs are supplemented by the daily schedule.</p></div>',
+    '<div class="card"><label for="announcements-enabled">BART announcements</label>',
+    '<select id="announcements-enabled"><option value="on">On</option><option value="off">Off</option></select>',
+    '<label for="default-section">Default selection</label>',
+    '<select id="default-section"><option value="station">Station</option><option value="announcements">Announcements</option><option value="favorites">Favorites</option><option value="northbound">Northbound</option><option value="southbound">Southbound</option></select>',
+    '<label for="announcement-font-size">Announcements font size</label>',
+    '<select id="announcement-font-size"><option value="small">Small</option><option value="medium">Medium</option><option value="large">Large</option></select></div>',
     '<div class="card"><label for="follow-vibration">Followed-train vibration</label>',
     '<select id="follow-vibration"><option value="0">Off</option><option value="1">Every 1 minute</option><option value="5">Every 5 minutes</option><option value="10">Every 10 minutes</option><option value="15">Every 15 minutes</option><option value="30">Every 30 minutes</option></select>',
     '<p class="sub">Vibrates while a followed train is still approaching.</p></div>',
@@ -1122,6 +1447,19 @@ Pebble.addEventListener('webviewclosed', function(e) {
     if (rideLimit >= 1 && rideLimit <= 6) {
       localStorage.setItem(RIDE_LIMIT_STORAGE_KEY, String(rideLimit));
     }
+    if (payload.announcementsEnabled === 'on' ||
+        payload.announcementsEnabled === 'off') {
+      localStorage.setItem(ANNOUNCEMENTS_ENABLED_STORAGE_KEY,
+                           payload.announcementsEnabled);
+    }
+    if (['station', 'announcements', 'favorites', 'northbound', 'southbound']
+        .indexOf(payload.defaultSection) !== -1) {
+      localStorage.setItem(DEFAULT_SECTION_STORAGE_KEY, payload.defaultSection);
+    }
+    if (['small', 'medium', 'large'].indexOf(payload.announcementFontSize) !== -1) {
+      localStorage.setItem(ANNOUNCEMENT_FONT_SIZE_STORAGE_KEY,
+                           payload.announcementFontSize);
+    }
     queueMessage({
       CMD: 4,
       CLOCK_POSITION: getClockPosition() === 'bottom' ? 1 : 0,
@@ -1135,8 +1473,12 @@ Pebble.addEventListener('webviewclosed', function(e) {
       FOLLOW_VIBRATION: getFollowVibrationInterval(),
       FOLLOW_ALERT_MINUTES: currentStation
         ? getFollowAlertMinutes(currentStation.abbr) : 0,
-      FOLLOW_ALERT_VIBRATION: getFollowAlertVibrationEnabled() ? 1 : 0
+      FOLLOW_ALERT_VIBRATION: getFollowAlertVibrationEnabled() ? 1 : 0,
+      ANNOUNCEMENTS_ENABLED: getAnnouncementsEnabled() ? 1 : 0,
+      DEFAULT_SECTION: getDefaultSectionCode(),
+      ANNOUNCEMENT_FONT_SIZE: getAnnouncementFontSizeCode()
     });
+    fetchAnnouncements();
     if (Array.isArray(payload.favorites)) {
       saveFavorites(payload.favorites);
       if (currentStation) {
@@ -1150,6 +1492,78 @@ Pebble.addEventListener('webviewclosed', function(e) {
     console.log('Config parse error: ' + err);
   }
 });
+
+function apiText(value) {
+  if (typeof value === 'string') return value;
+  if (value && typeof value['#cdata-section'] === 'string') {
+    return value['#cdata-section'];
+  }
+  return '';
+}
+
+function fetchAnnouncements() {
+  if (!getAnnouncementsEnabled()) {
+    queueMessage({
+      CMD: 6,
+      ANNOUNCEMENT_COUNT: 0,
+      ANNOUNCEMENT_TYPE: '',
+      ANNOUNCEMENT_SUMMARY: '',
+      ANNOUNCEMENT_TEXT: ''
+    });
+    return;
+  }
+  var url = BASE_URL + '/bsa.aspx?cmd=bsa&key=' + BART_API_KEY + '&json=y';
+  requestJson(url, function(data, error) {
+    if (error) {
+      console.log('BART announcements unavailable: ' + error);
+      queueMessage({
+        CMD: 6,
+        ANNOUNCEMENT_COUNT: 0,
+        ANNOUNCEMENT_TYPE: '',
+        ANNOUNCEMENT_SUMMARY: '',
+        ANNOUNCEMENT_TEXT: ''
+      });
+      return;
+    }
+    var advisories = data && data.root && data.root.bsa;
+    if (!advisories) advisories = [];
+    if (!Array.isArray(advisories)) advisories = [advisories];
+    advisories = advisories.filter(function(advisory) {
+      var text = apiText(advisory.sms_text) || apiText(advisory.description);
+      return text && !/no advisories issued/i.test(text);
+    }).sort(function(a, b) {
+      return (String(b.type).toUpperCase() === 'EMERGENCY' ? 1 : 0)
+        - (String(a.type).toUpperCase() === 'EMERGENCY' ? 1 : 0);
+    });
+
+    if (!advisories.length) {
+      queueMessage({
+        CMD: 6,
+        ANNOUNCEMENT_COUNT: 0,
+        ANNOUNCEMENT_TYPE: '',
+        ANNOUNCEMENT_SUMMARY: '',
+        ANNOUNCEMENT_TEXT: ''
+      });
+      return;
+    }
+
+    var first = advisories[0];
+    var text = advisories.map(function(advisory) {
+      var body = (apiText(advisory.description) || apiText(advisory.sms_text))
+        .replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
+      return String(advisory.type || 'SERVICE').toUpperCase() + ': ' + body;
+    }).join('\n\n');
+    var summary = (apiText(first.sms_text) || apiText(first.description))
+      .replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
+    queueMessage({
+      CMD: 6,
+      ANNOUNCEMENT_COUNT: advisories.length,
+      ANNOUNCEMENT_TYPE: String(first.type || 'SERVICE').toUpperCase(),
+      ANNOUNCEMENT_SUMMARY: summary.slice(0, 48),
+      ANNOUNCEMENT_TEXT: text.slice(0, 850)
+    });
+  });
+}
 
 // --- Lifecycle & Watch Commands ---
 Pebble.addEventListener('ready', function() {
@@ -1166,8 +1580,12 @@ Pebble.addEventListener('ready', function() {
     FOLLOW_VIBRATION: getFollowVibrationInterval(),
     FOLLOW_ALERT_MINUTES: currentStation
       ? getFollowAlertMinutes(currentStation.abbr) : 0,
-    FOLLOW_ALERT_VIBRATION: getFollowAlertVibrationEnabled() ? 1 : 0
+    FOLLOW_ALERT_VIBRATION: getFollowAlertVibrationEnabled() ? 1 : 0,
+    ANNOUNCEMENTS_ENABLED: getAnnouncementsEnabled() ? 1 : 0,
+    DEFAULT_SECTION: getDefaultSectionCode(),
+    ANNOUNCEMENT_FONT_SIZE: getAnnouncementFontSizeCode()
   });
+  fetchAnnouncements();
   locateNearestStation();
 
   refreshTimer = setInterval(function() {
