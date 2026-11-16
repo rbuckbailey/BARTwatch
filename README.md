@@ -2,6 +2,48 @@
 
 BARTwatch is a Pebble watchapp that shows live BART train arrivals and lets you
 prioritize your favorite commute routes. It is written in C using the Pebble SDK.
+Select a route in the departures list to open a full-screen view. Up and Down
+browse the queued train estimates. On favorite routes, each train row puts its
+departure countdown and available favorite-destination arrival times together;
+up to three rows are shown at once. Select follows the highlighted train and
+shows its arrival times at favorite destinations, or at upcoming route stops
+when the route is not a favorite. Select on a highlighted favorite station
+opens a station-only view with the full station name and each upcoming train's
+departure countdown and estimated arrival time on the same row. The ride limit
+controls how many estimates to keep within one destination's feed entry; it
+does not merge destinations or request additional estimates from BART.
+Stations used in favorite routes appear first in the station picker. Departure
+lists are ordered by their earliest departure time.
+The station overview initially focuses the first favorite route, or the first
+line if there are no favorites; Up returns to the station selector. In the
+full-screen view, the first Up, Down, or Select press reveals the selection
+bar; subsequent Up or Down presses move it, and Select acts on it. The bar
+follows the bezel's inner curve and clears after four seconds of inactivity.
+Back returns from station arrivals to the train's station list, then the train
+queue, then the station overview.
+Select again returns to the train queue. If the followed train's ETA expires,
+the watch automatically follows the next estimate, requesting an updated
+schedule when the queue is exhausted. The followed train's countdown uses
+`h:mm` when at least an hour remains, otherwise minutes; its platform is shown
+when available. Arrival times are listed below the countdown.
+
+The detail view also has independently configurable digital and analog clocks.
+The digital clock can sit at the top or bottom of the bezel; the analog clock
+uses hour and minute markers in the border rings. Detail labels can be set to
+small, medium, or large, while shrinking as needed to fit the display. The main
+countdown has 32, 48, and 63 pixel font options, and the digital clock can use a
+larger font. Configuration offers periodic vibration while following a train,
+plus one-time countdown alerts at a configurable threshold for each departure
+station. The threshold alert's vibration can be disabled independently.
+Thresholds are configurable per departure station (5, 10, 15, 20, 30, 45, or
+60 minutes; off by default).
+The maximum rides per line can be set from 1 to 6 (default 6); this limits both
+the full-screen train queue and Favorite Routes summary rows. Lists remain
+scrollable, and BART may return fewer estimates than the selected limit.
+Color-blind mode is optional and disabled by default; when enabled, the train
+line name appears in the border opposite the digital clock.
+Supported Pebble watches have buttons but no touchscreen or speaker, so list
+navigation uses the watch buttons and whistle audio is not available.
 
 ## Building & running
 

@@ -33,7 +33,32 @@
       "ITEM_TITLE",
       "ITEM_SUBTITLE",
       "ITEM_ARRIVAL",
-      "LINE_COLOR"
+      "LINE_COLOR",
+      "ITEM_NEXT_MINUTES",
+      "ITEM_FOLLOWING_MINUTES",
+      "ITEM_LINE_NAMES",
+      "ITEM_LINE_COLORS",
+      "ITEM_PLATFORM",
+      "ITEM_FOLLOWING_PLATFORM",
+      "ITEM_TERM_ABBR",
+      "ITEM_TRAIN_DATA",
+      "TRAIN_INDEX",
+      "TRAIN_TARGET_MINUTE",
+      "REQUEST_ID",
+      "ARRIVAL_COUNT",
+      "CLOCK_POSITION",
+      "CLOCK_STYLE",
+      "CLOCK_LARGE",
+      "COLOR_BLIND",
+      "CLOCK_DIGITAL",
+      "CLOCK_ANALOG",
+      "LABEL_SIZE",
+      "COUNTDOWN_SIZE",
+      "FOLLOW_VIBRATION",
+      "FOLLOW_ALERT_MINUTES",
+      "FOLLOW_ALERT_VIBRATION",
+      "ARRIVAL_OFFSET",
+      "ARRIVAL_DATA"
     ],
 "resources": {
   "media": [
@@ -42,6 +67,24 @@
       "name": "IMAGE_MENU_ICON",
       "file": "images/menu_icon.png",
       "menuIcon": true
+    },
+    {
+      "type": "font",
+      "name": "FONT_VCR_OSD_MONO_63",
+      "file": "fonts/VCR_OSD_MONO.ttf",
+      "characterRegex": "[0-9NOW:-]"
+    },
+    {
+      "type": "font",
+      "name": "FONT_VCR_OSD_MONO_48",
+      "file": "fonts/VCR_OSD_MONO.ttf",
+      "characterRegex": "[0-9NOW:-]"
+    },
+    {
+      "type": "font",
+      "name": "FONT_VCR_OSD_MONO_32",
+      "file": "fonts/VCR_OSD_MONO.ttf",
+      "characterRegex": "[0-9NOW:-]"
     }
   ]
 }

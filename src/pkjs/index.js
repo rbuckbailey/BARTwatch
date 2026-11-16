@@ -4,10 +4,25 @@
 var BART_API_KEY = 'MW9S-E7SL-26DU-VV8V';
 var BASE_URL = 'https://api.bart.gov/api';
 var FAV_STORAGE_KEY = 'bartwatch_favorites_v1';
+var CLOCK_POSITION_STORAGE_KEY = 'bartwatch_clock_position_v1';
+var CLOCK_STYLE_STORAGE_KEY = 'bartwatch_clock_style_v1';
+var CLOCK_SIZE_STORAGE_KEY = 'bartwatch_clock_size_v1';
+var CLOCK_DIGITAL_STORAGE_KEY = 'bartwatch_clock_digital_v1';
+var CLOCK_ANALOG_STORAGE_KEY = 'bartwatch_clock_analog_v1';
+var COLOR_BLIND_STORAGE_KEY = 'bartwatch_color_blind_v1';
+var LABEL_SIZE_STORAGE_KEY = 'bartwatch_label_size_v1';
+var COUNTDOWN_SIZE_STORAGE_KEY = 'bartwatch_countdown_size_v1';
+var FOLLOW_VIBRATION_STORAGE_KEY = 'bartwatch_follow_vibration_v1';
+var FOLLOW_ALERTS_STORAGE_KEY = 'bartwatch_follow_alerts_v1';
+var FOLLOW_ALERT_VIBRATION_STORAGE_KEY = 'bartwatch_follow_alert_vibration_v1';
+var RIDE_LIMIT_STORAGE_KEY = 'bartwatch_ride_limit_v1';
 
 var currentStation = null;
 var lastCoords = null;
 var refreshTimer = null;
+var latestItemsByDirection = {};
+var tripDurationCache = {};
+var MAX_DETAIL_TRAINS = 8;
 
 var stationList = [
   { abbr: '12TH', name: '12th St. Oakland', lat: 37.803664, lon: -122.271604 },
@@ -104,6 +119,80 @@ function saveFavorites(list) {
   localStorage.setItem(FAV_STORAGE_KEY, JSON.stringify(list));
 }
 
+function getClockPosition() {
+  return localStorage.getItem(CLOCK_POSITION_STORAGE_KEY) === 'bottom' ? 'bottom' : 'top';
+}
+
+function getClockStyle() {
+  return localStorage.getItem(CLOCK_STYLE_STORAGE_KEY) === 'analog' ? 'analog' : 'digital';
+}
+
+function getDigitalClockEnabled() {
+  var setting = localStorage.getItem(CLOCK_DIGITAL_STORAGE_KEY);
+  return setting === null ? getClockStyle() !== 'analog' : setting === 'on';
+}
+
+function getAnalogClockEnabled() {
+  var setting = localStorage.getItem(CLOCK_ANALOG_STORAGE_KEY);
+  return setting === null ? getClockStyle() === 'analog' : setting === 'on';
+}
+
+function getClockSize() {
+  return localStorage.getItem(CLOCK_SIZE_STORAGE_KEY) === 'large' ? 'large' : 'normal';
+}
+
+function getColorBlindMode() {
+  return localStorage.getItem(COLOR_BLIND_STORAGE_KEY) === 'on';
+}
+
+function getLabelSize() {
+  var size = localStorage.getItem(LABEL_SIZE_STORAGE_KEY);
+  return size === 'small' || size === 'large' ? size : 'medium';
+}
+
+function getCountdownSize() {
+  var size = localStorage.getItem(COUNTDOWN_SIZE_STORAGE_KEY);
+  return size === 'small' || size === 'medium' ? size : 'large';
+}
+
+function getFollowVibrationInterval() {
+  var interval = parseInt(localStorage.getItem(FOLLOW_VIBRATION_STORAGE_KEY), 10);
+  return [1, 5, 10, 15, 30].indexOf(interval) !== -1 ? interval : 0;
+}
+
+function getFollowAlerts() {
+  try {
+    var raw = localStorage.getItem(FOLLOW_ALERTS_STORAGE_KEY);
+    var parsed = raw ? JSON.parse(raw) : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+
+    var alerts = {};
+    var validMinutes = [5, 10, 15, 20, 30, 45, 60];
+    for (var i = 0; i < stationList.length; i++) {
+      var abbr = stationList[i].abbr;
+      var minutes = parseInt(parsed[abbr], 10);
+      if (validMinutes.indexOf(minutes) !== -1) alerts[abbr] = minutes;
+    }
+    return alerts;
+  } catch (e) {
+    return {};
+  }
+}
+
+function getFollowAlertMinutes(stationAbbr) {
+  var alerts = getFollowAlerts();
+  return alerts[stationAbbr] || 0;
+}
+
+function getFollowAlertVibrationEnabled() {
+  return localStorage.getItem(FOLLOW_ALERT_VIBRATION_STORAGE_KEY) !== 'off';
+}
+
+function getRideLimit() {
+  var limit = parseInt(localStorage.getItem(RIDE_LIMIT_STORAGE_KEY), 10);
+  return limit >= 1 && limit <= 6 ? limit : 6;
+}
+
 // --- Haversine Distance ---
 function getDistance(lat1, lon1, lat2, lon2) {
   var R = 3958.76;
@@ -146,6 +235,11 @@ function queueMessage(dict) {
 }
 
 // --- Format Clock Arrival Time ---
+function arrivalClockMinutes(minutesFromNow) {
+  var d = new Date(Date.now() + minutesFromNow * 60000);
+  return d.getHours() * 60 + d.getMinutes();
+}
+
 function formatArrivalClock(minutesFromNow) {
   var d = new Date(Date.now() + minutesFromNow * 60000);
   var h = d.getHours();
@@ -157,8 +251,95 @@ function formatArrivalClock(minutesFromNow) {
   return h + ':' + mStr + ampm;
 }
 
+var BART_LINES = [
+  { color: 0xffff33, name: 'Yellow' },
+  { color: 0xed1c24, name: 'Red' },
+  { color: 0xff9933, name: 'Orange' },
+  { color: 0x00a94f, name: 'Green' },
+  { color: 0x0099d8, name: 'Blue' },
+  { color: 0xe4b429, name: 'Beige' }
+];
+
+function getLineName(color) {
+  var nearest = null;
+  var nearestDistance = Infinity;
+  var red = (color >> 16) & 0xff;
+  var green = (color >> 8) & 0xff;
+  var blue = color & 0xff;
+
+  for (var i = 0; i < BART_LINES.length; i++) {
+    var line = BART_LINES[i];
+    var distance = Math.pow(red - ((line.color >> 16) & 0xff), 2) +
+      Math.pow(green - ((line.color >> 8) & 0xff), 2) +
+      Math.pow(blue - (line.color & 0xff), 2);
+    if (distance < nearestDistance) {
+      nearest = line;
+      nearestDistance = distance;
+    }
+  }
+  return nearest && nearestDistance < 30000 ? nearest.name : 'BART';
+}
+
+function getTrainLines(estimates) {
+  var colors = [];
+  var names = [];
+  estimates.forEach(function(estimate) {
+    var color = parseInt((estimate.hexcolor || '#FFFFFF').replace('#', ''), 16);
+    if (colors.indexOf(color) === -1 && colors.length < 6) {
+      colors.push(color);
+      names.push(getLineName(color));
+    }
+  });
+  return { colors: colors, names: names };
+}
+
+function getEstimateMinutes(estimate) {
+  if (estimate.minutes === 'Leaving') return 0;
+  var minutes = parseInt(estimate.minutes, 10);
+  return isNaN(minutes) ? Infinity : minutes;
+}
+
+function getRouteStops(origAbbr, terminusAbbr, lineColor) {
+  var corridorByLine = {
+    Yellow: 4,
+    Blue: 0,
+    Green: 1,
+    Red: 3,
+    Orange: 2,
+    Beige: 5
+  };
+  var preferred = corridorByLine[getLineName(lineColor)];
+  var corridors = [];
+  if (preferred !== undefined) corridors.push(CORRIDORS[preferred]);
+  for (var i = 0; i < CORRIDORS.length; i++) {
+    if (i !== preferred) corridors.push(CORRIDORS[i]);
+  }
+
+  for (var j = 0; j < corridors.length; j++) {
+    var corridor = corridors[j];
+    var originIndex = corridor.indexOf(origAbbr);
+    var terminalIndex = corridor.indexOf(terminusAbbr);
+    if (originIndex === -1 || terminalIndex === -1 || originIndex === terminalIndex) continue;
+
+    var step = originIndex < terminalIndex ? 1 : -1;
+    var stops = [];
+    for (var index = originIndex + step;
+         step > 0 ? index <= terminalIndex : index >= terminalIndex;
+         index += step) {
+      stops.push(corridor[index]);
+    }
+    return stops;
+  }
+  return [];
+}
+
 // --- Fetch Trip Duration (in minutes) from BART Schedule API ---
 function fetchTripDuration(origAbbr, destAbbr, callback) {
+  var cacheKey = origAbbr + ':' + destAbbr;
+  if (Object.prototype.hasOwnProperty.call(tripDurationCache, cacheKey)) {
+    callback(tripDurationCache[cacheKey]);
+    return;
+  }
   var url = BASE_URL + '/sched.aspx?cmd=depart&orig=' + origAbbr + '&dest=' + destAbbr + '&b=0&a=1&key=' + BART_API_KEY + '&json=y';
   var xhr = new XMLHttpRequest();
   xhr.open('GET', url, true);
@@ -170,14 +351,19 @@ function fetchTripDuration(origAbbr, destAbbr, callback) {
         var firstTrip = Array.isArray(trips) ? trips[0] : trips;
         var tripTime = parseInt(firstTrip['@tripTime'], 10);
         if (!isNaN(tripTime) && tripTime > 0) {
+          tripDurationCache[cacheKey] = tripTime;
           callback(tripTime);
           return;
         }
       } catch (e) {}
     }
+    console.log('Trip duration unavailable for ' + origAbbr + ' -> ' + destAbbr);
     callback(null);
   };
-  xhr.onerror = function() { callback(null); };
+  xhr.onerror = function() {
+    console.log('Trip duration request failed for ' + origAbbr + ' -> ' + destAbbr);
+    callback(null);
+  };
   xhr.send();
 }
 
@@ -185,12 +371,14 @@ function fetchTripDuration(origAbbr, destAbbr, callback) {
 function fetchSchedule(station, distanceLabel) {
   if (!station) return;
   currentStation = station;
+  var rideLimit = getRideLimit();
 
   var headerSub = distanceLabel ? (station.abbr + ' • ' + distanceLabel) : station.abbr;
   queueMessage({
     CMD: 1,
     STATION_ABBR: headerSub,
-    STATION_NAME: station.name
+    STATION_NAME: station.name,
+    FOLLOW_ALERT_MINUTES: getFollowAlertMinutes(station.abbr)
   });
 
   var url = BASE_URL + '/etd.aspx?cmd=etd&orig=' + station.abbr + '&key=' + BART_API_KEY + '&json=y';
@@ -212,6 +400,10 @@ function fetchSchedule(station, distanceLabel) {
         var etds = Array.isArray(stnData.etd) ? stnData.etd : [stnData.etd];
         etds.forEach(function(train) {
           var estimates = Array.isArray(train.estimate) ? train.estimate : [train.estimate];
+          estimates.sort(function(a, b) {
+            return getEstimateMinutes(a) - getEstimateMinutes(b);
+          });
+          estimates = estimates.slice(0, rideLimit);
           var dir = estimates[0].direction.toLowerCase();
           var hexColor = estimates[0].hexcolor || '#FFFFFF';
           var minNums = estimates.map(function(est) {
@@ -220,16 +412,29 @@ function fetchSchedule(station, distanceLabel) {
           var minsText = estimates.map(function(est) {
             return est.minutes === 'Leaving' ? 'Now' : est.minutes + 'm';
           });
+          var lines = getTrainLines(estimates);
 
           var row = {
             termAbbr: train.abbreviation,
+            estimates: estimates.slice(0, MAX_DETAIL_TRAINS).map(function(est) {
+              return {
+                minutes: est.minutes === 'Leaving' ? 0 : parseInt(est.minutes, 10),
+                platform: est.platform || '',
+                color: parseInt((est.hexcolor || hexColor).replace('#', ''), 16)
+              };
+            }),
             title: station.abbr + ' -> ' + train.abbreviation,
             subtitle: minsText.join(', '),
             shortDeps: minsText.slice(0, 2).join(', '),
             arrival: '',
-            color: parseInt(hexColor.replace('#', ''), 16),
+            color: lines.colors.length ? lines.colors[0] : parseInt(hexColor.replace('#', ''), 16),
+            lineColors: lines.colors,
+            lineNames: lines.names,
+            platform: estimates[0].platform || '',
+            followingPlatform: estimates.length > 1 ? estimates[1].platform || '' : '',
             minNums: minNums,
-            firstMin: isNaN(minNums[0]) ? 999 : minNums[0]
+            firstMin: isNaN(minNums[0]) ? 999 : minNums[0],
+            sourceOrder: allTrains.length
           };
 
           allTrains.push(row);
@@ -237,6 +442,12 @@ function fetchSchedule(station, distanceLabel) {
           else south.push(row);
         });
       }
+
+      function compareDepartureRows(a, b) {
+        return a.firstMin - b.firstMin || a.sourceOrder - b.sourceOrder;
+      }
+      north.sort(compareDepartureRows);
+      south.sort(compareDepartureRows);
 
       pushSection(0, north, false);
       pushSection(1, south, false);
@@ -286,14 +497,23 @@ function fetchSchedule(station, distanceLabel) {
             if (!existing) {
               existing = {
                 train: matchTrain,
-                destsSeen: [fav.dest],
-                arrivalLines: [arrStr]
+                destsSeen: [],
+                arrivalLines: [],
+                arrivalStops: []
               };
               entryByTerm[matchTrain.termAbbr] = existing;
               groupedEntries.push(existing);
-            } else if (existing.destsSeen.indexOf(fav.dest) === -1) {
+
+            }
+            if (existing.destsSeen.indexOf(fav.dest) === -1) {
               existing.destsSeen.push(fav.dest);
-              if (existing.arrivalLines.length < 3) {
+              if (existing.arrivalStops.length < 64) {
+                existing.arrivalStops.push({
+                  station: fav.dest,
+                  tripMinutes: rideMins === null ? -1 : rideMins
+                });
+              }
+              if (existing.arrivalLines.length < rideLimit) {
                 existing.arrivalLines.push(arrStr);
               }
             }
@@ -302,12 +522,25 @@ function fetchSchedule(station, distanceLabel) {
 
         var pinnedRows = groupedEntries.map(function(entry) {
           return {
-            // Squeeze Route + Departure countdowns onto Line 1 so Arrivals have 2-3 full rows below
+            // Keep the route and departures concise so destination arrival rows have room.
             title: '★ ' + entry.train.termAbbr + ' (' + entry.train.shortDeps + ')',
             subtitle: '',
             arrival: entry.arrivalLines.join('\n'),
-            color: entry.train.color
+            arrivalStops: entry.arrivalStops,
+            estimates: entry.train.estimates,
+            termAbbr: entry.train.termAbbr,
+            color: entry.train.color,
+            lineColors: entry.train.lineColors,
+            lineNames: entry.train.lineNames,
+            platform: entry.train.platform,
+            followingPlatform: entry.train.followingPlatform,
+            minNums: entry.train.minNums,
+            firstMin: entry.train.firstMin,
+            sourceOrder: entry.train.sourceOrder
           };
+        });
+        pinnedRows.sort(function(a, b) {
+          return a.firstMin - b.firstMin || a.sourceOrder - b.sourceOrder;
         });
 
         pushSection(2, pinnedRows, true);
@@ -336,6 +569,7 @@ function fetchSchedule(station, distanceLabel) {
 }
 
 function pushSection(dirIndex, items, allowEmpty) {
+  latestItemsByDirection[dirIndex] = items;
   if (items.length === 0) {
     queueMessage({
       CMD: 2,
@@ -345,6 +579,14 @@ function pushSection(dirIndex, items, allowEmpty) {
       ITEM_TITLE: 'No Trains',
       ITEM_SUBTITLE: 'Check service hours',
       ITEM_ARRIVAL: '',
+      ITEM_NEXT_MINUTES: -1,
+      ITEM_FOLLOWING_MINUTES: -1,
+      ITEM_LINE_NAMES: '',
+      ITEM_LINE_COLORS: '',
+      ITEM_PLATFORM: '',
+      ITEM_FOLLOWING_PLATFORM: '',
+      ITEM_TERM_ABBR: '',
+      ITEM_TRAIN_DATA: '',
       LINE_COLOR: 0x888888
     });
     return;
@@ -360,9 +602,152 @@ function pushSection(dirIndex, items, allowEmpty) {
       ITEM_TITLE: items[i].title,
       ITEM_SUBTITLE: items[i].subtitle,
       ITEM_ARRIVAL: items[i].arrival || '',
+      ITEM_NEXT_MINUTES: items[i].minNums && items[i].minNums.length && !isNaN(items[i].minNums[0]) ? items[i].minNums[0] : -1,
+      ITEM_FOLLOWING_MINUTES: items[i].minNums && items[i].minNums.length > 1 && !isNaN(items[i].minNums[1]) ? items[i].minNums[1] : -1,
+      ITEM_LINE_NAMES: (items[i].lineNames || []).join(' / '),
+      ITEM_LINE_COLORS: (items[i].lineColors || []).join(','),
+      ITEM_PLATFORM: items[i].platform || '',
+      ITEM_FOLLOWING_PLATFORM: items[i].followingPlatform || '',
+      ITEM_TERM_ABBR: items[i].termAbbr || '',
+      ITEM_TRAIN_DATA: (items[i].estimates || []).slice(0, MAX_DETAIL_TRAINS).map(function(estimate) {
+        var minutes = isNaN(estimate.minutes) ? -1 : estimate.minutes;
+        var platform = (estimate.platform || '').replace(/[;,]/g, '');
+        return [minutes, platform, estimate.color || 0xffffff].join(',');
+      }).join(';'),
       LINE_COLOR: items[i].color
     });
   }
+}
+
+function sendDetailArrivalData(requestId, stops, durations, nextEta, followingEta) {
+  var records = stops.map(function(station, index) {
+    var tripMinutes = durations[index];
+    var nextTime = nextEta >= 0 && tripMinutes >= 0
+      ? arrivalClockMinutes(nextEta + tripMinutes) : -1;
+    var followingTime = followingEta >= 0 && tripMinutes >= 0
+      ? arrivalClockMinutes(followingEta + tripMinutes) : -1;
+    return station + ',' + nextTime + ',' + followingTime + ';';
+  });
+  var offset = 0;
+  if (!records.length) {
+    queueMessage({
+      CMD: 5,
+      REQUEST_ID: requestId,
+      ARRIVAL_COUNT: 0,
+      ARRIVAL_OFFSET: 0,
+      ARRIVAL_DATA: ''
+    });
+    return;
+  }
+  while (offset < records.length) {
+    var start = offset;
+    var data = '';
+    while (offset < records.length && data.length + records[offset].length <= 180) {
+      data += records[offset++];
+    }
+    queueMessage({
+      CMD: 5,
+      REQUEST_ID: requestId,
+      ARRIVAL_COUNT: records.length,
+      ARRIVAL_OFFSET: start,
+      ARRIVAL_DATA: data
+    });
+  }
+}
+
+function requestDetailArrivalData(dict) {
+  var direction = dict.DIR_INDEX;
+  var itemIndex = dict.ITEM_INDEX;
+  var trainIndex = dict.TRAIN_INDEX;
+  var requestId = dict.REQUEST_ID;
+  var termAbbr = dict.ITEM_TERM_ABBR;
+  var items = latestItemsByDirection[direction] || [];
+  var item = items[itemIndex];
+  if (!item || item.termAbbr !== termAbbr) {
+    item = items.filter(function(candidate) {
+      return candidate.termAbbr === termAbbr;
+    })[0];
+  }
+  if (!item || !currentStation) {
+    console.log('Train arrival request could not be matched to the current schedule.');
+    sendDetailArrivalData(requestId, [], [], -1, -1);
+    return;
+  }
+
+  var estimates = item.estimates || [];
+  var targetMinute = parseInt(dict.TRAIN_TARGET_MINUTE, 10);
+  if (!isNaN(targetMinute) && estimates.length) {
+    var targetRemaining = targetMinute - Math.floor(Date.now() / 60000);
+    var closestDifference = Infinity;
+    for (var estimateIndex = 0; estimateIndex < estimates.length; estimateIndex++) {
+      if (isNaN(estimates[estimateIndex].minutes)) continue;
+      var difference = Math.abs(estimates[estimateIndex].minutes - targetRemaining);
+      if (difference < closestDifference) {
+        closestDifference = difference;
+        trainIndex = estimateIndex;
+      }
+    }
+  }
+  var estimate = estimates[trainIndex];
+  if (!estimate && trainIndex === 0 && item.minNums && item.minNums.length) {
+    estimate = {
+      minutes: item.minNums[0],
+      color: item.lineColors && item.lineColors.length ? item.lineColors[0] : item.color
+    };
+  }
+  if (!estimate) {
+    console.log('Train arrival request referenced an unavailable estimate.');
+    sendDetailArrivalData(requestId, [], [], -1, -1);
+    return;
+  }
+
+  var nextEta = isNaN(estimate.minutes) ? -1 : estimate.minutes;
+  var followingEta = estimates[trainIndex + 1] &&
+    !isNaN(estimates[trainIndex + 1].minutes)
+    ? estimates[trainIndex + 1].minutes : -1;
+  var favoriteStops = item.arrivalStops || [];
+  var stops = favoriteStops.length
+    ? favoriteStops.map(function(stop) { return stop.station; })
+    : getRouteStops(currentStation.abbr, item.termAbbr, estimate.color || item.color);
+
+  if (favoriteStops.length) {
+    sendDetailArrivalData(
+      requestId,
+      stops,
+      favoriteStops.map(function(stop) { return stop.tripMinutes; }),
+      nextEta,
+      followingEta
+    );
+    return;
+  }
+
+  if (!stops.length) {
+    sendDetailArrivalData(requestId, [], [], nextEta, followingEta);
+    return;
+  }
+
+  var durations = new Array(stops.length);
+  var nextStop = 0;
+  var active = 0;
+  var completed = 0;
+  function fetchMoreDurations() {
+    while (active < 4 && nextStop < stops.length) {
+      (function(index) {
+        active++;
+        fetchTripDuration(currentStation.abbr, stops[index], function(minutes) {
+          durations[index] = minutes === null ? -1 : minutes;
+          active--;
+          completed++;
+          if (completed === stops.length) {
+            sendDetailArrivalData(requestId, stops, durations, nextEta, followingEta);
+          } else {
+            fetchMoreDurations();
+          }
+        });
+      })(nextStop++);
+    }
+  }
+  fetchMoreDurations();
 }
 
 function sendScheduleError(reason) {
@@ -380,6 +765,23 @@ function sendGpsSortedStationList() {
   if (lastCoords) {
     listToSend.sort(function(a, b) { return a.dist - b.dist; });
   }
+
+  var favoriteStations = {};
+  getFavorites().forEach(function(favorite) {
+    if (favorite.orig) favoriteStations[favorite.orig] = true;
+    if (favorite.dest) favoriteStations[favorite.dest] = true;
+  });
+  var prioritizedStations = [];
+  var otherStations = [];
+  for (var stationIndex = 0; stationIndex < listToSend.length; stationIndex++) {
+    var listedStation = listToSend[stationIndex];
+    if (favoriteStations[listedStation.abbr]) {
+      prioritizedStations.push(listedStation);
+    } else {
+      otherStations.push(listedStation);
+    }
+  }
+  listToSend = prioritizedStations.concat(otherStations);
 
   var totalCount = listToSend.length + 1;
   queueMessage({
@@ -446,14 +848,64 @@ function buildConfigHtml() {
   var clientScript = [
     'var stations = ' + stnsJson + ';',
     'var favorites = ' + favsJson + ';',
+    'var clockPosition = ' + JSON.stringify(getClockPosition()) + ';',
+    'var digitalClockEnabled = ' + JSON.stringify(getDigitalClockEnabled()) + ';',
+    'var analogClockEnabled = ' + JSON.stringify(getAnalogClockEnabled()) + ';',
+    'var clockSize = ' + JSON.stringify(getClockSize()) + ';',
+    'var colorBlindMode = ' + JSON.stringify(getColorBlindMode()) + ';',
+    'var labelSize = ' + JSON.stringify(getLabelSize()) + ';',
+    'var countdownSize = ' + JSON.stringify(getCountdownSize()) + ';',
+    'var followVibrationInterval = ' + JSON.stringify(getFollowVibrationInterval()) + ';',
+    'var followAlerts = ' + JSON.stringify(getFollowAlerts()) + ';',
+    'var followAlertVibrationEnabled = ' + JSON.stringify(getFollowAlertVibrationEnabled()) + ';',
+    'var rideLimit = ' + JSON.stringify(getRideLimit()) + ';',
+    'var defaultAlertStation = ' + JSON.stringify(currentStation ? currentStation.abbr : 'BAYF') + ';',
     'var origSel = document.getElementById("orig");',
     'var destSel = document.getElementById("dest");',
+    'var clockSel = document.getElementById("clock-position");',
+    'var digitalClockSel = document.getElementById("digital-clock");',
+    'var analogClockSel = document.getElementById("analog-clock");',
+    'var clockPositionCard = document.getElementById("clock-position-card");',
+    'var clockSizeSel = document.getElementById("clock-size");',
+    'var clockSizeCard = document.getElementById("clock-size-card");',
+    'var colorBlindSel = document.getElementById("color-blind-mode");',
+    'var labelSizeSel = document.getElementById("label-size");',
+    'var countdownSizeSel = document.getElementById("countdown-size");',
+    'var followVibrationSel = document.getElementById("follow-vibration");',
+    'var alertStationSel = document.getElementById("alert-station");',
+    'var alertMinutesSel = document.getElementById("alert-minutes");',
+    'var alertVibrationSel = document.getElementById("alert-vibration");',
+    'var rideLimitSel = document.getElementById("ride-limit");',
     'for (var i = 0; i < stations.length; i++) {',
     '  var s = stations[i];',
     '  var o1 = document.createElement("option"); o1.value = s.abbr; o1.text = s.name + " (" + s.abbr + ")"; origSel.add(o1);',
     '  var o2 = document.createElement("option"); o2.value = s.abbr; o2.text = s.name + " (" + s.abbr + ")"; destSel.add(o2);',
+    '  var oa = document.createElement("option"); oa.value = s.abbr; oa.text = s.name + " (" + s.abbr + ")"; alertStationSel.add(oa);',
     '}',
     'origSel.value = "BAYF"; destSel.value = "CIVC";',
+    'clockSel.value = clockPosition;',
+    'digitalClockSel.value = digitalClockEnabled ? "on" : "off";',
+    'analogClockSel.value = analogClockEnabled ? "on" : "off";',
+    'clockSizeSel.value = clockSize;',
+    'colorBlindSel.value = colorBlindMode ? "on" : "off";',
+    'labelSizeSel.value = labelSize;',
+    'countdownSizeSel.value = countdownSize;',
+    'followVibrationSel.value = String(followVibrationInterval);',
+    'alertStationSel.value = defaultAlertStation;',
+    'alertMinutesSel.value = String(followAlerts[alertStationSel.value] || 0);',
+    'alertVibrationSel.value = followAlertVibrationEnabled ? "on" : "off";',
+    'rideLimitSel.value = String(rideLimit);',
+    'alertStationSel.addEventListener("change", function() {',
+    '  alertMinutesSel.value = String(followAlerts[alertStationSel.value] || 0);',
+    '});',
+    'function updateClockControls() {',
+    '  var digital = digitalClockSel.value === "on";',
+    '  clockPositionCard.style.display = digital ? "block" : "none";',
+    '  clockSizeCard.style.display = digital ? "block" : "none";',
+    '}',
+    'digitalClockSel.addEventListener("change", updateClockControls);',
+    'updateClockControls();',
+    'renderFollowAlerts();',
     'function getStnName(abbr) {',
     '  for (var i = 0; i < stations.length; i++) { if (stations[i].abbr === abbr) return stations[i].name; }',
     '  return abbr;',
@@ -474,6 +926,39 @@ function buildConfigHtml() {
     '      "<button class=\'del\' onclick=\'del(" + idx + ")\'>&times;</button></div>";',
     '    el.appendChild(row);',
     '  }',
+    '}',
+    'function getStationName(abbr) {',
+    '  for (var i = 0; i < stations.length; i++) { if (stations[i].abbr === abbr) return stations[i].name; }',
+    '  return abbr;',
+    '}',
+    'function renderFollowAlerts() {',
+    '  var el = document.getElementById("follow-alert-list");',
+    '  var keys = Object.keys(followAlerts).sort();',
+    '  if (!keys.length) { el.innerHTML = "<div class=\'empty\'>No station timer alerts configured.</div>"; return; }',
+    '  el.innerHTML = "";',
+    '  for (var i = 0; i < keys.length; i++) {',
+    '    var abbr = keys[i], row = document.createElement("div");',
+    '    row.className = "alert-item";',
+    '    var label = document.createElement("span");',
+    '    label.innerHTML = getStationName(abbr) + " (" + abbr + ")<br><small>" + followAlerts[abbr] + " minutes remaining</small>";',
+    '    var remove = document.createElement("button");',
+    '    remove.className = "del"; remove.innerHTML = "&times;";',
+    '    remove.addEventListener("click", (function(station) { return function() { removeFollowAlert(station); }; })(abbr));',
+    '    row.appendChild(label); row.appendChild(remove);',
+    '    el.appendChild(row);',
+    '  }',
+    '}',
+    'function saveFollowAlert() {',
+    '  var station = alertStationSel.value;',
+    '  var minutes = parseInt(alertMinutesSel.value, 10);',
+    '  if (minutes > 0) followAlerts[station] = minutes;',
+    '  else delete followAlerts[station];',
+    '  renderFollowAlerts();',
+    '}',
+    'function removeFollowAlert(station) {',
+    '  delete followAlerts[station];',
+    '  if (alertStationSel.value === station) alertMinutesSel.value = "0";',
+    '  renderFollowAlerts();',
     '}',
     'function pushUnique(o, d) {',
     '  for (var i = 0; i < favorites.length; i++) {',
@@ -498,7 +983,7 @@ function buildConfigHtml() {
     'function saveAndClose() {',
     '  var match = window.location.search.match(/[?&]return_to=([^&]+)/);',
     '  var returnTo = match ? decodeURIComponent(match[1]) : "pebblejs://close#";',
-    '  location.href = returnTo + encodeURIComponent(JSON.stringify({ favorites: favorites }));',
+    '  location.href = returnTo + encodeURIComponent(JSON.stringify({ favorites: favorites, clockPosition: clockSel.value, digitalClock: digitalClockSel.value, analogClock: analogClockSel.value, clockSize: clockSizeSel.value, colorBlindMode: colorBlindSel.value, labelSize: labelSizeSel.value, countdownSize: countdownSizeSel.value, followVibrationInterval: followVibrationSel.value, followAlerts: followAlerts, followAlertVibration: alertVibrationSel.value, rideLimit: rideLimitSel.value }));',
     '}',
     'render();'
   ].join('\n');
@@ -511,6 +996,8 @@ function buildConfigHtml() {
     'body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#121417;color:#f1f3f5;margin:0;padding:16px;}',
     'h1{font-size:20px;margin:0 0 4px;color:#38bdf8;}',
     'p.sub{font-size:13px;color:#94a3b8;margin:0 0 16px;}',
+    'p.font-credit{font-size:12px;color:#94a3b8;margin:0 0 16px;}',
+    'p.font-credit a{color:#38bdf8;}',
     '.card{background:#1e2229;border-radius:12px;padding:14px;margin-bottom:14px;border:1px solid #2d333f;}',
     'label{display:block;font-size:12px;color:#94a3b8;margin-bottom:4px;text-transform:uppercase;letter-spacing:0.5px;}',
     'select{width:100%;padding:10px;border-radius:8px;border:1px solid #3b4252;background:#121417;color:#fff;font-size:15px;margin-bottom:10px;}',
@@ -524,10 +1011,14 @@ function buildConfigHtml() {
     '.fav-sub{font-size:12px;color:#94a3b8;}',
     '.controls button{background:#2d333f;color:#e2e8f0;padding:6px 10px;margin-left:4px;font-size:13px;}',
     '.controls button.del{background:#7f1d1d;color:#fecaca;}',
+    '.alert-item{display:flex;align-items:center;justify-content:space-between;background:#121417;padding:10px;border-radius:8px;margin:6px 0;border:1px solid #2d333f;}',
+    '.alert-item small{color:#94a3b8;}',
+    '.alert-item button{background:#7f1d1d;color:#fecaca;padding:5px 10px;}',
     '.empty{text-align:center;color:#64748b;font-size:13px;padding:12px 0;}',
     '</style></head><body>',
     '<h1>BARTwatch</h1>',
     '<p class="sub">Prioritize trains serving your commute routes. Routes are matched in the exact order listed below.</p>',
+    '<p class="font-credit">Countdown font: VCR OSD Mono by <a href="https://www.1001freefonts.com/vcr-osd-mono.font" target="_blank" rel="noopener noreferrer">mrmanet</a>.</p>',
     '<div class="card">',
     '<label>Origin Station</label><select id="orig"></select>',
     '<label>Destination Station</label><select id="dest"></select>',
@@ -536,6 +1027,36 @@ function buildConfigHtml() {
     '<button class="btn-both" onclick="addFav(true)">+ Add Both Ways</button>',
     '</div>',
     '</div>',
+    '<div class="card"><label for="digital-clock">Digital Clock</label>',
+    '<select id="digital-clock"><option value="on">On</option><option value="off">Off</option></select>',
+    '<label for="analog-clock">Analog Clock</label>',
+    '<select id="analog-clock"><option value="off">Off</option><option value="on">On</option></select></div>',
+    '<div class="card" id="clock-position-card"><label for="clock-position">Digital Clock Position</label>',
+    '<select id="clock-position"><option value="top">Top</option><option value="bottom">Bottom</option></select></div>',
+    '<div class="card" id="clock-size-card"><label for="clock-size">Digital Clock Font</label>',
+    '<select id="clock-size"><option value="normal">Normal</option><option value="large">Larger</option></select></div>',
+    '<div class="card"><label for="color-blind-mode">Color-blind mode</label>',
+    '<select id="color-blind-mode"><option value="off">Off</option><option value="on">On</option></select>',
+    '<p class="sub">Shows train line names in the border.</p></div>',
+    '<div class="card"><label for="label-size">Label font size</label>',
+    '<select id="label-size"><option value="small">Small</option><option value="medium">Medium</option><option value="large">Large</option></select>',
+    '<label for="countdown-size">Main countdown size</label>',
+    '<select id="countdown-size"><option value="small">Small (32)</option><option value="medium">Medium (48)</option><option value="large">Large (63)</option></select></div>',
+    '<div class="card"><label for="ride-limit">Maximum rides per line</label>',
+    '<select id="ride-limit"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option></select>',
+    '<p class="sub">Limits the full-screen train queue and Favorite Routes summary. Lists can still be scrolled; the API may return fewer estimates.</p></div>',
+    '<div class="card"><label for="follow-vibration">Followed-train vibration</label>',
+    '<select id="follow-vibration"><option value="0">Off</option><option value="1">Every 1 minute</option><option value="5">Every 5 minutes</option><option value="10">Every 10 minutes</option><option value="15">Every 15 minutes</option><option value="30">Every 30 minutes</option></select>',
+    '<p class="sub">Vibrates while a followed train is still approaching.</p></div>',
+    '<div class="card"><label>Followed-train station timer alerts</label>',
+    '<label for="alert-station">Departure station</label><select id="alert-station"></select>',
+    '<label for="alert-minutes">Alert with this many minutes remaining</label>',
+    '<select id="alert-minutes"><option value="0">Off</option><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="15">15 minutes</option><option value="20">20 minutes</option><option value="30">30 minutes</option><option value="45">45 minutes</option><option value="60">60 minutes</option></select>',
+    '<button class="btn-add" onclick="saveFollowAlert()">Save station alert</button>',
+    '<label style="margin-top:12px" for="alert-vibration">Timer alert vibration</label>',
+    '<select id="alert-vibration"><option value="on">On</option><option value="off">Off</option></select>',
+    '<div id="follow-alert-list"></div>',
+    '<p class="sub">Alerts apply once to a followed train. Whistle audio is unavailable on the supported Pebble watches.</p></div>',
     '<div class="card"><label>Priority Order (Top = First)</label><div id="list"></div></div>',
     '<button class="btn-save" onclick="saveAndClose()">Save &amp; Apply to Watch</button>',
     '<script>',
@@ -554,6 +1075,68 @@ Pebble.addEventListener('webviewclosed', function(e) {
   if (!e || !e.response || e.response === 'CANCELLED') return;
   try {
     var payload = JSON.parse(decodeURIComponent(e.response));
+    if (payload.clockPosition === 'top' || payload.clockPosition === 'bottom') {
+      localStorage.setItem(CLOCK_POSITION_STORAGE_KEY, payload.clockPosition);
+    }
+    if (payload.digitalClock === 'on' || payload.digitalClock === 'off') {
+      localStorage.setItem(CLOCK_DIGITAL_STORAGE_KEY, payload.digitalClock);
+    }
+    if (payload.analogClock === 'on' || payload.analogClock === 'off') {
+      localStorage.setItem(CLOCK_ANALOG_STORAGE_KEY, payload.analogClock);
+    }
+    if (payload.clockSize === 'normal' || payload.clockSize === 'large') {
+      localStorage.setItem(CLOCK_SIZE_STORAGE_KEY, payload.clockSize);
+    }
+    if (payload.colorBlindMode === 'on' || payload.colorBlindMode === 'off') {
+      localStorage.setItem(COLOR_BLIND_STORAGE_KEY, payload.colorBlindMode);
+    }
+    if (payload.labelSize === 'small' || payload.labelSize === 'medium' ||
+        payload.labelSize === 'large') {
+      localStorage.setItem(LABEL_SIZE_STORAGE_KEY, payload.labelSize);
+    }
+    if (payload.countdownSize === 'small' || payload.countdownSize === 'medium' ||
+        payload.countdownSize === 'large') {
+      localStorage.setItem(COUNTDOWN_SIZE_STORAGE_KEY, payload.countdownSize);
+    }
+    if (['0', '1', '5', '10', '15', '30'].indexOf(payload.followVibrationInterval) !== -1) {
+      localStorage.setItem(FOLLOW_VIBRATION_STORAGE_KEY, payload.followVibrationInterval);
+    }
+    if (payload.followAlerts && typeof payload.followAlerts === 'object' &&
+        !Array.isArray(payload.followAlerts)) {
+      var followAlerts = {};
+      for (var stationIndex = 0; stationIndex < stationList.length; stationIndex++) {
+        var stationAbbr = stationList[stationIndex].abbr;
+        var alertMinutes = parseInt(payload.followAlerts[stationAbbr], 10);
+        if ([5, 10, 15, 20, 30, 45, 60].indexOf(alertMinutes) !== -1) {
+          followAlerts[stationAbbr] = alertMinutes;
+        }
+      }
+      localStorage.setItem(FOLLOW_ALERTS_STORAGE_KEY, JSON.stringify(followAlerts));
+    }
+    if (payload.followAlertVibration === 'on' ||
+        payload.followAlertVibration === 'off') {
+      localStorage.setItem(FOLLOW_ALERT_VIBRATION_STORAGE_KEY,
+                           payload.followAlertVibration);
+    }
+    var rideLimit = parseInt(payload.rideLimit, 10);
+    if (rideLimit >= 1 && rideLimit <= 6) {
+      localStorage.setItem(RIDE_LIMIT_STORAGE_KEY, String(rideLimit));
+    }
+    queueMessage({
+      CMD: 4,
+      CLOCK_POSITION: getClockPosition() === 'bottom' ? 1 : 0,
+      CLOCK_DIGITAL: getDigitalClockEnabled() ? 1 : 0,
+      CLOCK_ANALOG: getAnalogClockEnabled() ? 1 : 0,
+      CLOCK_LARGE: getClockSize() === 'large' ? 1 : 0,
+      COLOR_BLIND: getColorBlindMode() ? 1 : 0,
+      LABEL_SIZE: getLabelSize() === 'small' ? 0 : getLabelSize() === 'large' ? 2 : 1,
+      COUNTDOWN_SIZE: getCountdownSize() === 'small' ? 0
+        : getCountdownSize() === 'medium' ? 1 : 2,
+      FOLLOW_VIBRATION: getFollowVibrationInterval(),
+      FOLLOW_ALERT_MINUTES: currentStation
+        ? getFollowAlertMinutes(currentStation.abbr) : 0,
+      FOLLOW_ALERT_VIBRATION: getFollowAlertVibrationEnabled() ? 1 : 0
+    });
     if (Array.isArray(payload.favorites)) {
       saveFavorites(payload.favorites);
       if (currentStation) {
@@ -570,6 +1153,21 @@ Pebble.addEventListener('webviewclosed', function(e) {
 
 // --- Lifecycle & Watch Commands ---
 Pebble.addEventListener('ready', function() {
+  queueMessage({
+    CMD: 4,
+    CLOCK_POSITION: getClockPosition() === 'bottom' ? 1 : 0,
+    CLOCK_DIGITAL: getDigitalClockEnabled() ? 1 : 0,
+    CLOCK_ANALOG: getAnalogClockEnabled() ? 1 : 0,
+    CLOCK_LARGE: getClockSize() === 'large' ? 1 : 0,
+    COLOR_BLIND: getColorBlindMode() ? 1 : 0,
+    LABEL_SIZE: getLabelSize() === 'small' ? 0 : getLabelSize() === 'large' ? 2 : 1,
+    COUNTDOWN_SIZE: getCountdownSize() === 'small' ? 0
+      : getCountdownSize() === 'medium' ? 1 : 2,
+    FOLLOW_VIBRATION: getFollowVibrationInterval(),
+    FOLLOW_ALERT_MINUTES: currentStation
+      ? getFollowAlertMinutes(currentStation.abbr) : 0,
+    FOLLOW_ALERT_VIBRATION: getFollowAlertVibrationEnabled() ? 1 : 0
+  });
   locateNearestStation();
 
   refreshTimer = setInterval(function() {
@@ -584,7 +1182,9 @@ Pebble.addEventListener('ready', function() {
 
 Pebble.addEventListener('appmessage', function(e) {
   var dict = e.payload;
-  if (dict.CMD === 10) {
+  if (dict.CMD === 13) {
+    requestDetailArrivalData(dict);
+  } else if (dict.CMD === 10) {
     sendGpsSortedStationList();
     navigator.geolocation.getCurrentPosition(
       function(pos) {
