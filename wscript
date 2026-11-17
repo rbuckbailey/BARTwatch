@@ -4,9 +4,14 @@
 # Feel free to customize this to your needs.
 #
 import os.path
+import shutil
 
 top = '.'
 out = 'build'
+
+
+def copy_pbw(task):
+    shutil.copyfile(task.inputs[0].abspath(), task.outputs[0].abspath())
 
 
 def options(ctx):
@@ -47,8 +52,12 @@ def build(ctx):
     ctx.env = cached_env
 
     ctx.set_group('bundle')
+    ctx.env.BUNDLE_NAME = 'BARTwatch.pbw'
     ctx.pbl_bundle(binaries=binaries,
                    js=ctx.path.ant_glob(['src/pkjs/**/*.js',
                                          'src/pkjs/**/*.json',
                                          'src/common/**/*.js']),
                    js_entry_file='src/pkjs/index.js')
+    ctx(rule=copy_pbw,
+        source=ctx.path.get_bld().make_node('BARTwatch.pbw'),
+        target=ctx.path.get_bld().make_node('bart-on-track.pbw'))

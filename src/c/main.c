@@ -393,6 +393,37 @@ static int16_t main_get_header_height(MenuLayer *menu_layer, uint16_t section_in
   return MENU_CELL_BASIC_HEADER_HEIGHT;
 }
 
+static void draw_menu_header(GContext *ctx, const Layer *cell_layer, const char *title) {
+#if defined(PBL_ROUND)
+  GRect bounds = layer_get_bounds(cell_layer);
+  graphics_context_set_text_color(ctx, GColorDarkGray);
+  graphics_draw_text(ctx, title, fonts_get_system_font(FONT_KEY_GOTHIC_14),
+                     GRect(8, 0, bounds.size.w - 16, bounds.size.h),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+#else
+  menu_cell_basic_header_draw(ctx, cell_layer, title);
+#endif
+}
+
+static void draw_menu_basic_row(GContext *ctx, const Layer *cell_layer,
+                                const char *title, const char *subtitle) {
+#if defined(PBL_ROUND)
+  GRect bounds = layer_get_bounds(cell_layer);
+  bool is_selected = menu_cell_layer_is_highlighted(cell_layer);
+  graphics_context_set_text_color(ctx, is_selected ? GColorWhite : GColorBlack);
+  graphics_draw_text(ctx, title, fonts_get_system_font(FONT_KEY_GOTHIC_18),
+                     GRect(8, 0, bounds.size.w - 16, 24),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  if (subtitle && subtitle[0] != '\0') {
+    graphics_draw_text(ctx, subtitle, fonts_get_system_font(FONT_KEY_GOTHIC_14),
+                       GRect(8, 23, bounds.size.w - 16, bounds.size.h - 23),
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  }
+#else
+  menu_cell_basic_draw(ctx, cell_layer, title, subtitle, NULL);
+#endif
+}
+
 static int16_t main_get_cell_height(MenuLayer *menu_layer, MenuIndex *cell_index, void *data) {
   if (main_has_announcement() && cell_index->section == 1) return 48;
   int train_section = cell_index->section - main_train_section_offset();
@@ -427,7 +458,7 @@ static void main_draw_header(GContext *ctx, const Layer *cell_layer, uint16_t se
       else if (section_index == 2) title = "Southbound";
     }
   }
-  menu_cell_basic_header_draw(ctx, cell_layer, title);
+  draw_menu_header(ctx, cell_layer, title);
 }
 
 // --- Helper: Draw Left-Bezel Curved Arc on Round Screens (or Bar on Rect) ---
@@ -512,12 +543,11 @@ static void main_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
   GRect bounds = layer_get_bounds(cell_layer);
 
   if (cell_index->section == 0) {
-    menu_cell_basic_draw(ctx, cell_layer, s_current_station_name, s_current_station_sub, NULL);
+    draw_menu_basic_row(ctx, cell_layer, s_current_station_name, s_current_station_sub);
     return;
   }
   if (main_has_announcement() && cell_index->section == 1) {
-    menu_cell_basic_draw(ctx, cell_layer, s_announcement_type,
-                         s_announcement_summary, NULL);
+    draw_menu_basic_row(ctx, cell_layer, s_announcement_type, s_announcement_summary);
     return;
   }
 
@@ -535,7 +565,7 @@ static void main_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
   }
 
   if (!list || count == 0) {
-    menu_cell_basic_draw(ctx, cell_layer, "Waiting for schedule...", "Or press Select above", NULL);
+    draw_menu_basic_row(ctx, cell_layer, "Waiting for schedule...", "Or press Select above");
     return;
   }
 
@@ -855,7 +885,7 @@ static int16_t stn_get_header_height(MenuLayer *menu_layer, uint16_t section_ind
 }
 
 static void stn_draw_header(GContext *ctx, const Layer *cell_layer, uint16_t section_index, void *data) {
-  menu_cell_basic_header_draw(ctx, cell_layer, s_gps_sorted ? "Stations (Nearest)" : "Stations (A-Z)");
+  draw_menu_header(ctx, cell_layer, s_gps_sorted ? "Stations (Nearest)" : "Stations (A-Z)");
 }
 
 static uint16_t stn_get_num_rows(MenuLayer *menu_layer, uint16_t section_index, void *data) {
@@ -864,7 +894,7 @@ static uint16_t stn_get_num_rows(MenuLayer *menu_layer, uint16_t section_index, 
 
 static void stn_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cell_index, void *data) {
   StationItem *stn = &s_stations[cell_index->row];
-  menu_cell_basic_draw(ctx, cell_layer, stn->name, stn->subtitle, NULL);
+  draw_menu_basic_row(ctx, cell_layer, stn->name, stn->subtitle);
 }
 
 static void stn_select_click(MenuLayer *menu_layer, MenuIndex *cell_index, void *data) {
