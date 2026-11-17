@@ -2750,6 +2750,7 @@ static void detail_window_unload(Window *window) {
 }
 
 static void init(void) {
+  APP_LOG(APP_LOG_LEVEL_INFO, "BARTwatch started");
   load_default_alphabetical_stations();
   if (persist_exists(PERSIST_KEY_CLOCK_POSITION)) {
     int position = persist_read_int(PERSIST_KEY_CLOCK_POSITION);

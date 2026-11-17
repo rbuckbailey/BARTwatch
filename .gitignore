@@ -1,5 +1,7 @@
 # Build output
 /build/
+/screenshots/
+/app_art/
 /*.pbw
 /.lock-waf_*
 

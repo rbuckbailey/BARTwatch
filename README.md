@@ -63,6 +63,23 @@ pebble install --emulator emery       # install on the emery emulator
 pebble install --phone <ip>           # install to a paired phone
 ```
 
+## Capturing screenshots
+
+The Pebble CLI can install the app in each configured emulator, seed sample
+service data, navigate the main screens, and save one screenshot per screen and
+platform:
+
+```sh
+python3 scripts/capture_screenshots.py
+```
+
+Screenshots are written to `screenshots/generated/`. Use `--platform emery` to
+capture one platform, `--output <directory>` to choose another destination,
+or `--skip-build` to use the existing app bundle. The script requires the Pebble
+CLI and its supported emulators; generated screens use fixture data rather than
+live BART service data. Pebble app faults are appended to `screenshots/CRASH.LOG`;
+the capture script also records when it observes the app restart after a fault.
+
 ## Target platforms
 
 `targetPlatforms` in `package.json` controls which watches you build for. The
