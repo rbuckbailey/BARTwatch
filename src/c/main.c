@@ -1612,6 +1612,39 @@ static int detail_border_content_inset(GRect bounds, int count) {
   return 2 + detail_border_depth(bounds, count);
 }
 
+#if !defined(PBL_ROUND)
+static void detail_fill_round_rect(GContext *ctx, GRect bounds, int radius) {
+  int max_radius = (bounds.size.w < bounds.size.h ? bounds.size.w : bounds.size.h) / 2;
+  if (radius > max_radius) radius = max_radius;
+  if (radius <= 0) {
+    graphics_fill_rect(ctx, bounds, 0, GCornerNone);
+    return;
+  }
+
+  if (bounds.size.w > radius * 2) {
+    graphics_fill_rect(ctx,
+                       GRect(bounds.origin.x + radius, bounds.origin.y,
+                             bounds.size.w - radius * 2, bounds.size.h),
+                       0, GCornerNone);
+  }
+  if (bounds.size.h > radius * 2) {
+    graphics_fill_rect(ctx,
+                       GRect(bounds.origin.x, bounds.origin.y + radius,
+                             bounds.size.w, bounds.size.h - radius * 2),
+                       0, GCornerNone);
+  }
+
+  graphics_fill_circle(ctx, GPoint(bounds.origin.x + radius,
+                                   bounds.origin.y + radius), radius);
+  graphics_fill_circle(ctx, GPoint(bounds.origin.x + bounds.size.w - radius - 1,
+                                   bounds.origin.y + radius), radius);
+  graphics_fill_circle(ctx, GPoint(bounds.origin.x + radius,
+                                   bounds.origin.y + bounds.size.h - radius - 1), radius);
+  graphics_fill_circle(ctx, GPoint(bounds.origin.x + bounds.size.w - radius - 1,
+                                   bounds.origin.y + bounds.size.h - radius - 1), radius);
+}
+#endif
+
 static void detail_draw_border(GContext *ctx, GRect bounds) {
   int count = s_detail_item.line_count > 0 ? s_detail_item.line_count : 1;
   for (int i = 0; i < count; i++) {
@@ -1625,17 +1658,16 @@ static void detail_draw_border(GContext *ctx, GRect bounds) {
 #if defined(PBL_ROUND)
     graphics_fill_radial(ctx, frame, GOvalScaleModeFitCircle, width, 0, TRIG_MAX_ANGLE);
 #else
-    int inner_height = frame.size.h - width * 2;
-    graphics_fill_rect(ctx, GRect(frame.origin.x, frame.origin.y, frame.size.w, width),
-                       0, GCornerNone);
-    graphics_fill_rect(ctx, GRect(frame.origin.x, frame.origin.y + frame.size.h - width,
-                                  frame.size.w, width), 0, GCornerNone);
-    if (inner_height > 0) {
-      graphics_fill_rect(ctx, GRect(frame.origin.x, frame.origin.y + width,
-                                    width, inner_height), 0, GCornerNone);
-      graphics_fill_rect(ctx, GRect(frame.origin.x + frame.size.w - width,
-                                    frame.origin.y + width, width, inner_height),
-                         0, GCornerNone);
+    int outer_radius = 8 - inset;
+    if (outer_radius < 3) outer_radius = 3;
+    int inner_radius = outer_radius - width;
+    if (inner_radius < 3) inner_radius = 3;
+    detail_fill_round_rect(ctx, frame, outer_radius);
+    GRect inner = GRect(frame.origin.x + width, frame.origin.y + width,
+                        frame.size.w - width * 2, frame.size.h - width * 2);
+    if (inner.size.w > 0 && inner.size.h > 0) {
+      graphics_context_set_fill_color(ctx, GColorBlack);
+      detail_fill_round_rect(ctx, inner, inner_radius);
     }
 #endif
   }

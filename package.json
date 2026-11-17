@@ -1,7 +1,7 @@
 {
   "name": "bartwatch",
   "author": "By Buck Bailey and Gemini, on the shoulders of Dan Tsui's Bart On Time",
-  "version": "0.1",
+  "version": "0.1.1",
   "keywords": ["pebble-app"],
   "private": true,
   "dependencies": {},
