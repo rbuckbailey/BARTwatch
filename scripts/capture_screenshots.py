@@ -102,7 +102,7 @@ def message(platform, keys, integers=None, strings=None):
     run_pebble(*command)
 
 
-def seed_screens(platform, keys):
+def seed_screens(platform, keys, dark_mode=False):
     message(
         platform,
         keys,
@@ -112,6 +112,7 @@ def seed_screens(platform, keys):
             "CLOCK_ANALOG": 0,
             "CLOCK_LARGE": 0,
             "COLOR_BLIND": 0,
+            "DARK_MODE": 1 if dark_mode else 0,
             "LABEL_SIZE": 1,
             "COUNTDOWN_SIZE": 2,
             "ANNOUNCEMENTS_ENABLED": 1,
@@ -200,7 +201,7 @@ def capture(platform, name, output_dir, settle):
     time.sleep(settle)
 
 
-def capture_platform(platform, keys, app_uuid, output_dir, startup_wait, settle):
+def capture_platform(platform, keys, app_uuid, output_dir, startup_wait, settle, dark_mode=False):
     print(f"\n== {platform} ==")
     with tempfile.TemporaryDirectory(prefix="bartwatch-") as temp_dir:
         run_pebble(
@@ -214,7 +215,7 @@ def capture_platform(platform, keys, app_uuid, output_dir, startup_wait, settle)
         try:
             run_pebble("install", "--emulator", platform, PBW)
             time.sleep(startup_wait)
-            seed_screens(platform, keys)
+            seed_screens(platform, keys, dark_mode=dark_mode)
             time.sleep(settle)
 
             capture(platform, "overview", output_dir, settle)
@@ -292,6 +293,11 @@ def main():
         action="store_true",
         help="Use the existing build/BARTwatch.pbw instead of building first.",
     )
+    parser.add_argument(
+        "--dark-mode",
+        action="store_true",
+        help="Enable dark mode when seeding settings for screenshots.",
+    )
     args = parser.parse_args()
 
     manifest = json.loads((ROOT / "package.json").read_text())
@@ -321,7 +327,7 @@ def main():
 
     try:
         for platform in platforms:
-            capture_platform(platform, keys, app_uuid, args.output, args.startup_wait, args.settle)
+            capture_platform(platform, keys, app_uuid, args.output, args.startup_wait, args.settle, dark_mode=args.dark_mode)
     except subprocess.CalledProcessError as error:
         print(f"Pebble command failed with exit code {error.returncode}", file=sys.stderr)
         return error.returncode

@@ -50,6 +50,9 @@ clock font setting. Configuration also sets the startup selection to Station,
 Announcements, Favorites, Northbound, or Southbound (Announcements by default;
 if none are active, it falls back to Favorites when configured, otherwise
 Northbound).
+Dark mode is optional and disabled by default; when enabled, the station
+overview, station picker, and announcement screens use a black background with
+light text and inverted highlights.
 Color-blind mode is optional and disabled by default; when enabled, the train
 line name appears in the border opposite the digital clock.
 Supported Pebble watches have buttons but no touchscreen or speaker, so list

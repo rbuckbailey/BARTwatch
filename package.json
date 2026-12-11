@@ -69,7 +69,8 @@
       "FOLLOW_ALERT_MINUTES",
       "FOLLOW_ALERT_VIBRATION",
       "ARRIVAL_OFFSET",
-      "ARRIVAL_DATA"
+      "ARRIVAL_DATA",
+      "DARK_MODE"
     ],
 "resources": {
   "media": [

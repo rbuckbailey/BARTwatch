@@ -52,12 +52,14 @@ def build(ctx):
     ctx.env = cached_env
 
     ctx.set_group('bundle')
+    default_bundle_name = ctx.env.BUNDLE_NAME or '{}.pbw'.format(os.path.basename(ctx.path.abspath()))
     ctx.env.BUNDLE_NAME = 'BARTwatch.pbw'
     ctx.pbl_bundle(binaries=binaries,
                    js=ctx.path.ant_glob(['src/pkjs/**/*.js',
                                          'src/pkjs/**/*.json',
                                          'src/common/**/*.js']),
                    js_entry_file='src/pkjs/index.js')
-    ctx(rule=copy_pbw,
-        source=ctx.path.get_bld().make_node('BARTwatch.pbw'),
-        target=ctx.path.get_bld().make_node('bart-on-track.pbw'))
+    if default_bundle_name != 'BARTwatch.pbw':
+        ctx(rule=copy_pbw,
+            source=ctx.path.get_bld().make_node('BARTwatch.pbw'),
+            target=ctx.path.get_bld().make_node(default_bundle_name))

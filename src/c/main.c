@@ -40,6 +40,7 @@
 #define PERSIST_KEY_FOLLOW_VIBRATION 9
 #define PERSIST_KEY_FOLLOW_ALERT_MINUTES 10
 #define PERSIST_KEY_FOLLOW_ALERT_VIBRATION 11
+#define PERSIST_KEY_DARK_MODE 12
 
 typedef struct {
   char station[5];
@@ -130,6 +131,7 @@ static bool s_clock_large = false;
 static bool s_clock_digital_enabled = true;
 static bool s_clock_analog_enabled = false;
 static bool s_color_blind_mode = false;
+static bool s_dark_mode = false;
 static uint8_t s_label_size = LABEL_SIZE_MEDIUM;
 static uint8_t s_countdown_size = COUNTDOWN_SIZE_LARGE;
 static uint8_t s_announcement_font_size = ANNOUNCEMENT_FONT_MEDIUM;
@@ -393,15 +395,56 @@ static int16_t main_get_header_height(MenuLayer *menu_layer, uint16_t section_in
   return MENU_CELL_BASIC_HEADER_HEIGHT;
 }
 
+static GColor theme_bg_color(void) {
+  return s_dark_mode ? GColorBlack : GColorWhite;
+}
+
+static GColor theme_fg_color(void) {
+  return s_dark_mode ? GColorWhite : GColorBlack;
+}
+
+static GColor theme_header_color(void) {
+  if (s_dark_mode) {
+    return PBL_IF_COLOR_ELSE(GColorLightGray, GColorWhite);
+  }
+  return PBL_IF_COLOR_ELSE(GColorDarkGray, GColorBlack);
+}
+
+static GColor menu_row_text_color(const Layer *cell_layer) {
+  bool is_selected = menu_cell_layer_is_highlighted(cell_layer);
+  return is_selected ? theme_bg_color() : theme_fg_color();
+}
+
+static void apply_menu_theme(Window *window, MenuLayer *menu) {
+  GColor bg = theme_bg_color();
+  GColor fg = theme_fg_color();
+  if (window) {
+    window_set_background_color(window, bg);
+  }
+  if (menu) {
+    menu_layer_set_normal_colors(menu, bg, fg);
+    menu_layer_set_highlight_colors(menu, fg, bg);
+    layer_mark_dirty(menu_layer_get_layer(menu));
+  }
+}
+
 static void draw_menu_header(GContext *ctx, const Layer *cell_layer, const char *title) {
 #if defined(PBL_ROUND)
   GRect bounds = layer_get_bounds(cell_layer);
-  graphics_context_set_text_color(ctx, GColorDarkGray);
+  graphics_context_set_text_color(ctx, theme_header_color());
   graphics_draw_text(ctx, title, fonts_get_system_font(FONT_KEY_GOTHIC_14),
                      GRect(8, 0, bounds.size.w - 16, bounds.size.h),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 #else
-  menu_cell_basic_header_draw(ctx, cell_layer, title);
+  if (s_dark_mode) {
+    GRect bounds = layer_get_bounds(cell_layer);
+    graphics_context_set_text_color(ctx, theme_header_color());
+    graphics_draw_text(ctx, title, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+                       GRect(4, -2, bounds.size.w - 8, bounds.size.h + 2),
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+  } else {
+    menu_cell_basic_header_draw(ctx, cell_layer, title);
+  }
 #endif
 }
 
@@ -409,8 +452,7 @@ static void draw_menu_basic_row(GContext *ctx, const Layer *cell_layer,
                                 const char *title, const char *subtitle) {
 #if defined(PBL_ROUND)
   GRect bounds = layer_get_bounds(cell_layer);
-  bool is_selected = menu_cell_layer_is_highlighted(cell_layer);
-  graphics_context_set_text_color(ctx, is_selected ? GColorWhite : GColorBlack);
+  graphics_context_set_text_color(ctx, menu_row_text_color(cell_layer));
   graphics_draw_text(ctx, title, fonts_get_system_font(FONT_KEY_GOTHIC_18),
                      GRect(8, 0, bounds.size.w - 16, 24),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
@@ -570,8 +612,7 @@ static void main_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
   }
 
   TrainItem *item = &list[cell_index->row];
-  bool is_selected = menu_cell_layer_is_highlighted(cell_layer);
-  graphics_context_set_text_color(ctx, is_selected ? GColorWhite : GColorBlack);
+  graphics_context_set_text_color(ctx, menu_row_text_color(cell_layer));
 
   GTextAlignment align = PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft);
   int x_pad = PBL_IF_ROUND_ELSE(32, 14);
@@ -765,7 +806,7 @@ static void announcement_border_update(Layer *layer, GContext *ctx) {
                        GPoint(x + bounds.size.h, bounds.size.h));
   }
 
-  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_context_set_fill_color(ctx, theme_bg_color());
 #if defined(PBL_ROUND)
   int inner_radius = diameter / 2 - band_depth;
   if (inner_radius > 0) {
@@ -783,9 +824,18 @@ static void announcement_border_update(Layer *layer, GContext *ctx) {
 }
 
 static void announcement_view_update(void) {
+  if (s_announcement_window) {
+    window_set_background_color(s_announcement_window, theme_bg_color());
+  }
   if (!s_announcement_title_layer || !s_announcement_text_layer ||
       !s_announcement_scroll_layer) return;
 
+  GColor fg = theme_fg_color();
+  text_layer_set_background_color(s_announcement_title_layer, GColorClear);
+  text_layer_set_text_color(s_announcement_title_layer, fg);
+  text_layer_set_background_color(s_announcement_text_layer, GColorClear);
+  text_layer_set_text_color(s_announcement_text_layer, fg);
+  scroll_layer_set_shadow_hidden(s_announcement_scroll_layer, s_dark_mode);
   text_layer_set_text(s_announcement_title_layer, "Announcements");
   text_layer_set_text(s_announcement_text_layer, s_announcement_text);
   GRect bounds = layer_get_bounds(
@@ -975,6 +1025,7 @@ static void inbox_received_handler(DictionaryIterator *iter, void *context) {
     Tuple *style_t = dict_find(iter, MESSAGE_KEY_CLOCK_STYLE);
     Tuple *large_clock_t = dict_find(iter, MESSAGE_KEY_CLOCK_LARGE);
     Tuple *color_blind_t = dict_find(iter, MESSAGE_KEY_COLOR_BLIND);
+    Tuple *dark_mode_t = dict_find(iter, MESSAGE_KEY_DARK_MODE);
     Tuple *digital_clock_t = dict_find(iter, MESSAGE_KEY_CLOCK_DIGITAL);
     Tuple *analog_clock_t = dict_find(iter, MESSAGE_KEY_CLOCK_ANALOG);
     Tuple *label_size_t = dict_find(iter, MESSAGE_KEY_LABEL_SIZE);
@@ -1017,6 +1068,10 @@ static void inbox_received_handler(DictionaryIterator *iter, void *context) {
     if (color_blind_t) {
       s_color_blind_mode = color_blind_t->value->int32 != 0;
       persist_write_bool(PERSIST_KEY_COLOR_BLIND, s_color_blind_mode);
+    }
+    if (dark_mode_t) {
+      s_dark_mode = dark_mode_t->value->int32 != 0;
+      persist_write_bool(PERSIST_KEY_DARK_MODE, s_dark_mode);
     }
     if (label_size_t) {
       int size = label_size_t->value->int32;
@@ -1074,6 +1129,8 @@ static void inbox_received_handler(DictionaryIterator *iter, void *context) {
     s_default_selection_pending = true;
     s_favorites_state_received = false;
     s_announcements_state_received = false;
+    apply_menu_theme(s_main_window, s_main_menu);
+    apply_menu_theme(s_station_window, s_station_menu);
     menu_layer_reload_data(s_main_menu);
     main_apply_default_selection();
     announcement_view_update();
@@ -1297,7 +1354,7 @@ static void inbox_received_handler(DictionaryIterator *iter, void *context) {
 
     if (idx == s_station_count - 1) {
       s_gps_sorted = true;
-      menu_layer_reload_data(s_station_menu);
+      if (s_station_menu) menu_layer_reload_data(s_station_menu);
     }
   }
 }
@@ -1319,6 +1376,7 @@ static void main_window_load(Window *window) {
     .select_long_click = main_select_long_click,
   });
   menu_layer_set_center_focused(s_main_menu, PBL_IF_ROUND_ELSE(true, false));
+  apply_menu_theme(window, s_main_menu);
   menu_layer_set_selected_index(s_main_menu,
                                 MenuIndex(main_default_section_index(), 0),
                                 MenuRowAlignCenter, false);
@@ -1328,6 +1386,7 @@ static void main_window_load(Window *window) {
 
 static void main_window_unload(Window *window) {
   menu_layer_destroy(s_main_menu);
+  s_main_menu = NULL;
 }
 
 static void station_window_load(Window *window) {
@@ -1343,12 +1402,14 @@ static void station_window_load(Window *window) {
     .select_click = stn_select_click,
   });
   menu_layer_set_center_focused(s_station_menu, PBL_IF_ROUND_ELSE(true, false));
+  apply_menu_theme(window, s_station_menu);
   menu_layer_set_click_config_onto_window(s_station_menu, window);
   layer_add_child(window_layer, menu_layer_get_layer(s_station_menu));
 }
 
 static void station_window_unload(Window *window) {
   menu_layer_destroy(s_station_menu);
+  s_station_menu = NULL;
 }
 
 static void detail_advance_after_missed_train(time_t now) {
@@ -2780,6 +2841,9 @@ static void init(void) {
   }
   if (persist_exists(PERSIST_KEY_COLOR_BLIND)) {
     s_color_blind_mode = persist_read_bool(PERSIST_KEY_COLOR_BLIND);
+  }
+  if (persist_exists(PERSIST_KEY_DARK_MODE)) {
+    s_dark_mode = persist_read_bool(PERSIST_KEY_DARK_MODE);
   }
   if (persist_exists(PERSIST_KEY_LABEL_SIZE)) {
     int size = persist_read_int(PERSIST_KEY_LABEL_SIZE);

@@ -19,6 +19,7 @@ var RIDE_LIMIT_STORAGE_KEY = 'bartwatch_ride_limit_v1';
 var ANNOUNCEMENTS_ENABLED_STORAGE_KEY = 'bartwatch_announcements_enabled_v1';
 var DEFAULT_SECTION_STORAGE_KEY = 'bartwatch_default_section_v1';
 var ANNOUNCEMENT_FONT_SIZE_STORAGE_KEY = 'bartwatch_announcement_font_size_v1';
+var DARK_MODE_STORAGE_KEY = 'bartwatch_dark_mode_v1';
 
 var currentStation = null;
 var lastCoords = null;
@@ -149,6 +150,10 @@ function getClockSize() {
 
 function getColorBlindMode() {
   return localStorage.getItem(COLOR_BLIND_STORAGE_KEY) === 'on';
+}
+
+function getDarkMode() {
+  return localStorage.getItem(DARK_MODE_STORAGE_KEY) === 'on';
 }
 
 function getLabelSize() {
@@ -1163,6 +1168,7 @@ function buildConfigHtml() {
     'var analogClockEnabled = ' + JSON.stringify(getAnalogClockEnabled()) + ';',
     'var clockSize = ' + JSON.stringify(getClockSize()) + ';',
     'var colorBlindMode = ' + JSON.stringify(getColorBlindMode()) + ';',
+    'var darkMode = ' + JSON.stringify(getDarkMode()) + ';',
     'var labelSize = ' + JSON.stringify(getLabelSize()) + ';',
     'var countdownSize = ' + JSON.stringify(getCountdownSize()) + ';',
     'var followVibrationInterval = ' + JSON.stringify(getFollowVibrationInterval()) + ';',
@@ -1182,6 +1188,7 @@ function buildConfigHtml() {
     'var clockSizeSel = document.getElementById("clock-size");',
     'var clockSizeCard = document.getElementById("clock-size-card");',
     'var colorBlindSel = document.getElementById("color-blind-mode");',
+    'var darkModeSel = document.getElementById("dark-mode");',
     'var labelSizeSel = document.getElementById("label-size");',
     'var countdownSizeSel = document.getElementById("countdown-size");',
     'var followVibrationSel = document.getElementById("follow-vibration");',
@@ -1204,6 +1211,7 @@ function buildConfigHtml() {
     'analogClockSel.value = analogClockEnabled ? "on" : "off";',
     'clockSizeSel.value = clockSize;',
     'colorBlindSel.value = colorBlindMode ? "on" : "off";',
+    'darkModeSel.value = darkMode ? "on" : "off";',
     'labelSizeSel.value = labelSize;',
     'countdownSizeSel.value = countdownSize;',
     'followVibrationSel.value = String(followVibrationInterval);',
@@ -1302,7 +1310,7 @@ function buildConfigHtml() {
     'function saveAndClose() {',
     '  var match = window.location.search.match(/[?&]return_to=([^&]+)/);',
     '  var returnTo = match ? decodeURIComponent(match[1]) : "pebblejs://close#";',
-    '  location.href = returnTo + encodeURIComponent(JSON.stringify({ favorites: favorites, clockPosition: clockSel.value, digitalClock: digitalClockSel.value, analogClock: analogClockSel.value, clockSize: clockSizeSel.value, colorBlindMode: colorBlindSel.value, labelSize: labelSizeSel.value, countdownSize: countdownSizeSel.value, followVibrationInterval: followVibrationSel.value, followAlerts: followAlerts, followAlertVibration: alertVibrationSel.value, rideLimit: rideLimitSel.value, announcementsEnabled: announcementsEnabledSel.value, defaultSection: defaultSectionSel.value, announcementFontSize: announcementFontSizeSel.value }));',
+    '  location.href = returnTo + encodeURIComponent(JSON.stringify({ favorites: favorites, clockPosition: clockSel.value, digitalClock: digitalClockSel.value, analogClock: analogClockSel.value, clockSize: clockSizeSel.value, colorBlindMode: colorBlindSel.value, darkMode: darkModeSel.value, labelSize: labelSizeSel.value, countdownSize: countdownSizeSel.value, followVibrationInterval: followVibrationSel.value, followAlerts: followAlerts, followAlertVibration: alertVibrationSel.value, rideLimit: rideLimitSel.value, announcementsEnabled: announcementsEnabledSel.value, defaultSection: defaultSectionSel.value, announcementFontSize: announcementFontSizeSel.value }));',
     '}',
     'render();'
   ].join('\n');
@@ -1354,6 +1362,9 @@ function buildConfigHtml() {
     '<select id="clock-position"><option value="top">Top</option><option value="bottom">Bottom</option></select></div>',
     '<div class="card" id="clock-size-card"><label for="clock-size">Digital Clock Font</label>',
     '<select id="clock-size"><option value="normal">Normal</option><option value="large">Larger</option></select></div>',
+    '<div class="card"><label for="dark-mode">Dark mode</label>',
+    '<select id="dark-mode"><option value="off">Off</option><option value="on">On</option></select>',
+    '<p class="sub">Uses a dark background on the station, menu, and announcement screens.</p></div>',
     '<div class="card"><label for="color-blind-mode">Color-blind mode</label>',
     '<select id="color-blind-mode"><option value="off">Off</option><option value="on">On</option></select>',
     '<p class="sub">Shows train line names in the border.</p></div>',
@@ -1415,6 +1426,9 @@ Pebble.addEventListener('webviewclosed', function(e) {
     if (payload.colorBlindMode === 'on' || payload.colorBlindMode === 'off') {
       localStorage.setItem(COLOR_BLIND_STORAGE_KEY, payload.colorBlindMode);
     }
+    if (payload.darkMode === 'on' || payload.darkMode === 'off') {
+      localStorage.setItem(DARK_MODE_STORAGE_KEY, payload.darkMode);
+    }
     if (payload.labelSize === 'small' || payload.labelSize === 'medium' ||
         payload.labelSize === 'large') {
       localStorage.setItem(LABEL_SIZE_STORAGE_KEY, payload.labelSize);
@@ -1467,6 +1481,7 @@ Pebble.addEventListener('webviewclosed', function(e) {
       CLOCK_ANALOG: getAnalogClockEnabled() ? 1 : 0,
       CLOCK_LARGE: getClockSize() === 'large' ? 1 : 0,
       COLOR_BLIND: getColorBlindMode() ? 1 : 0,
+      DARK_MODE: getDarkMode() ? 1 : 0,
       LABEL_SIZE: getLabelSize() === 'small' ? 0 : getLabelSize() === 'large' ? 2 : 1,
       COUNTDOWN_SIZE: getCountdownSize() === 'small' ? 0
         : getCountdownSize() === 'medium' ? 1 : 2,
@@ -1574,6 +1589,7 @@ Pebble.addEventListener('ready', function() {
     CLOCK_ANALOG: getAnalogClockEnabled() ? 1 : 0,
     CLOCK_LARGE: getClockSize() === 'large' ? 1 : 0,
     COLOR_BLIND: getColorBlindMode() ? 1 : 0,
+    DARK_MODE: getDarkMode() ? 1 : 0,
     LABEL_SIZE: getLabelSize() === 'small' ? 0 : getLabelSize() === 'large' ? 2 : 1,
     COUNTDOWN_SIZE: getCountdownSize() === 'small' ? 0
       : getCountdownSize() === 'medium' ? 1 : 2,
